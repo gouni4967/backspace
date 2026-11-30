@@ -173,18 +173,29 @@ class MainActivity : AppCompatActivity() {
         return box
     }
 
+    private lateinit var spaceTitle: TextView
+
     private fun buildMainView(): LinearLayout {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setPadding(dp(10), dp(10), dp(10), dp(10))
         }
 
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            background = roundedBg(COLOR_CARD, 20)
+            setPadding(dp(12), dp(4), dp(6), dp(4))
         }
+        val profileLogo = android.widget.ImageView(this).apply {
+            setImageResource(R.mipmap.ic_backspace)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        header.addView(profileLogo, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(10) })
         userTitleText = TextView(this).apply {
-            textSize = 17f
+            textSize = 15f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
             setTypeface(null, Typeface.BOLD)
             setTextColor(COLOR_TEXT)
         }
@@ -200,7 +211,11 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(8), 0, dp(6))
         }
 
-        val spacesHeader = sectionLabel("스페이스")
+        val spacesHeader = android.widget.ImageView(this).apply {
+            setImageResource(R.mipmap.ic_backspace)
+            contentDescription = "Backspace"
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+        }
         val spacesScroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
         }
@@ -209,6 +224,14 @@ class MainActivity : AppCompatActivity() {
         }
         spacesScroll.addView(spacesRow, ViewGroup.LayoutParams(MATCH, WRAP))
 
+        spaceTitle = TextView(this).apply {
+            text = "스페이스"
+            textSize = 23f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(COLOR_TEXT)
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
         val channelsHeader = sectionLabel("음성 채널")
         val channelsScroll = ScrollView(this)
         channelsList = LinearLayout(this).apply {
@@ -247,26 +270,28 @@ class MainActivity : AppCompatActivity() {
         voiceCard.addView(voiceDetailText)
         voiceCard.addView(voiceButtons)
 
-        container.addView(header, LinearLayout.LayoutParams(MATCH, WRAP))
-        container.addView(statusBannerText, LinearLayout.LayoutParams(MATCH, WRAP))
         val body = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val rail = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBg(COLOR_CARD, 16)
             setPadding(dp(6), dp(12), dp(6), dp(6))
-            addView(spacesHeader, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
+            addView(spacesHeader, LinearLayout.LayoutParams(MATCH, dp(42)).apply { bottomMargin = dp(12) })
             addView(spacesScroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
         }
         val channelPane = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), 0, 0)
+            background = roundedBg(COLOR_CARD, 22)
+            setPadding(dp(14), dp(14), dp(14), dp(6))
+            addView(spaceTitle, LinearLayout.LayoutParams(MATCH, WRAP))
+            addView(statusBannerText, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) })
             addView(channelsHeader, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
             addView(channelsScroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
         }
-        body.addView(rail, LinearLayout.LayoutParams(dp(80), MATCH))
+        body.addView(rail, LinearLayout.LayoutParams(dp(64), MATCH).apply { marginEnd = dp(10) })
         body.addView(channelPane, LinearLayout.LayoutParams(0, MATCH, 1f))
         container.addView(body, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { topMargin = dp(6) })
         container.addView(voiceCard, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
+        container.addView(header, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
         return container
     }
 
@@ -290,7 +315,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             loginContainer.visibility = View.GONE
             mainContainer.visibility = View.VISIBLE
-            userTitleText.text = "Backspace · ${current.displayName}"
+            userTitleText.text = current.displayName
         }
     }
 
@@ -364,19 +389,23 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderSpaces() {
         spacesRow.removeAllViews()
+        spaceTitle.text = spaces.firstOrNull { it.id == selectedSpaceId }?.name ?: "스페이스"
         spaces.forEach { space ->
             val selected = space.id == selectedSpaceId
-            val btn = styledButton(space.name, if (selected) COLOR_ACCENT else COLOR_SURFACE) {
+            val initials = space.name.trim().take(2).uppercase()
+            val btn = styledButton(initials, if (selected) COLOR_ACCENT else COLOR_SURFACE) {
                 selectedSpaceId = space.id
                 renderSpaces()
                 loadVoiceChannels(space.id)
             }
             btn.setPadding(dp(6), dp(4), dp(6), dp(4))
             btn.minHeight = dp(48)
-            btn.maxLines = 2
+            btn.textSize = 16f
+            btn.maxLines = 1
+            btn.isSelected = selected
             btn.ellipsize = android.text.TextUtils.TruncateAt.END
             btn.contentDescription = if (selected) "${space.name}, 선택됨" else space.name
-            spacesRow.addView(btn, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(6) })
+            spacesRow.addView(btn, LinearLayout.LayoutParams(MATCH, dp(48)).apply { bottomMargin = dp(8) })
         }
     }
 
@@ -390,7 +419,10 @@ class MainActivity : AppCompatActivity() {
                 isAllCaps = false
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
                 setTextColor(COLOR_TEXT)
-                background = roundedBg(if (active) COLOR_ACTIVE else COLOR_CARD, 10)
+                minHeight = dp(52)
+                setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_mic, 0, 0, 0)
+                compoundDrawablePadding = dp(10)
+                background = roundedBg(if (active) COLOR_ACTIVE else COLOR_SURFACE, 14)
                 setPadding(dp(14), dp(12), dp(14), dp(12))
                 setOnClickListener { requestJoinVoice(ch) }
             }
