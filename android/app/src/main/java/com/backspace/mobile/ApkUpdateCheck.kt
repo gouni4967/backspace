@@ -1,8 +1,5 @@
 package com.backspace.mobile
 
-import android.content.ActivityNotFoundException
-import android.content.Intent
-import android.net.Uri
 import android.util.Log
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -187,8 +184,8 @@ object ApkUpdateCheck {
                 "새 버전(빌드 ${update.versionCode}, 현재 $currentVersionCode)이 출시되었습니다.\n" +
                     "브라우저에서 APK를 다운로드해 업데이트하시겠습니까?",
             )
-            .setPositiveButton("다운로드") { _, _ ->
-                openDownloadInBrowser(activity, update)
+            .setPositiveButton("설치") { _, _ ->
+                ApkInstaller.install(activity, update.downloadUrl, update.versionCode)
             }
             .setNegativeButton("나중에") { _, _ ->
                 dismissedVersionCode = update.versionCode
@@ -209,23 +206,6 @@ object ApkUpdateCheck {
         activeDialog = WeakReference(dialog)
     }
 
-    private fun openDownloadInBrowser(
-        activity: AppCompatActivity,
-        update: ApkUpdateInfo,
-    ) {
-        if (!isValidDownloadUrl(update.downloadUrl, update.assetName)) return
-
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(update.downloadUrl)).apply {
-            addCategory(Intent.CATEGORY_BROWSABLE)
-        }
-        try {
-            activity.startActivity(intent)
-        } catch (e: ActivityNotFoundException) {
-            Log.w(TAG, "No browser available to open APK download URL", e)
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to open APK download URL", e)
-        }
-    }
 }
 
 fun AppCompatActivity.checkForApkUpdate(
