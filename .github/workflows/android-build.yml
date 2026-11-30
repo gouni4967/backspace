@@ -2,9 +2,18 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_android:
+        description: Publish signed Android APK
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+
+concurrency:
+  group: android-apk-publish
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -22,10 +31,83 @@ jobs:
         with:
           gradle-version: '8.9'
       - name: Build debug APK
+        if: ${{ !inputs.publish_android }}
         working-directory: android
         run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.publish_android }}
         with:
           name: backspace-android-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+      - name: Build signed release APK
+        if: ${{ inputs.publish_android }}
+        working-directory: android
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?Set ANDROID_KEYSTORE_BASE64}" "${KEYSTORE_PASSWORD:?Set ANDROID_KEYSTORE_PASSWORD}" "${KEY_ALIAS:?Set ANDROID_KEY_ALIAS}" "${KEY_PASSWORD:?Set ANDROID_KEY_PASSWORD}"
+          keyfile="$(mktemp)"
+          trap 'rm -f "$keyfile"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keyfile"
+          gradle assembleRelease --no-daemon
+          sdkmanager 'build-tools;35.0.0'
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          unsigned=app/build/outputs/apk/release/app-release-unsigned.apk
+          version="$("$tools/aapt" dump badging "$unsigned" | sed -n "s/^package:.*versionCode='\([0-9]*\)'.*/\1/p")"
+          [[ "$version" =~ ^[1-9][0-9]*$ ]]
+          mkdir -p signed
+          apk="signed/backspace-android-${version}.apk"
+          "$tools/apksigner" sign --ks "$keyfile" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$apk" "$unsigned"
+          "$tools/apksigner" verify --print-certs "$apk"
+          rm -f "$apk.idsig"
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.publish_android }}
+        with:
+          name: backspace-android-signed-apk
+          path: android/signed/*.apk
+          if-no-files-found: error
+
+  publish:
+    if: ${{ inputs.publish_android }}
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: backspace-android-signed-apk
+          path: signed
+      - name: Publish Android update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(signed/backspace-android-*.apk)
+          [[ "${#apks[@]}" == 1 ]]
+          apk="${apks[0]}"
+          tag=android-latest
+          if meta="$(gh release view "$tag" --json isDraft,isPrerelease,assets)"; then
+            jq -e '.isDraft == false and .isPrerelease == false' <<< "$meta" >/dev/null
+            latest="$(jq -r '[.assets[].name | capture("^backspace-android-(?<version>[1-9][0-9]*)[.]apk$").version | tonumber] | max // 0' <<< "$meta")"
+            version="${apk##*-}"
+            version="${version%.apk}"
+            if (( version <= latest )); then
+              echo "Increase Android versionCode above $latest before publishing."
+              exit 1
+            fi
+            gh release upload "$tag" "$apk"
+          else
+            gh release create "$tag" "$apk" --target codex/android-app --latest=false \
+              --title 'Backspace Android APK' --notes 'Signed Android updates for sideload installations.'
+          fi
