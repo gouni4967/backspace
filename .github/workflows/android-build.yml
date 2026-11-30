@@ -18,7 +18,7 @@ concurrency:
 jobs:
   build:
     outputs:
-      signed_artifact: ${{ steps.signed_name.outputs.name }}
+      signed_artifact_id: ${{ steps.upload_signed.outputs.artifact-id }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -85,6 +85,7 @@ jobs:
         if: ${{ inputs.publish_android }}
         run: echo "name=backspace-android-signed-apk-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
+        id: upload_signed
         if: ${{ inputs.publish_android }}
         with:
           name: ${{ steps.signed_name.outputs.name }}
@@ -100,7 +101,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: ${{ needs.build.outputs.signed_artifact }}
+          artifact-ids: ${{ needs.build.outputs.signed_artifact_id }}
           path: signed
       - name: Publish Android update
         env:
