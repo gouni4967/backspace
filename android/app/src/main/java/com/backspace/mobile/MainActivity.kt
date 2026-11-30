@@ -88,6 +88,7 @@ class MainActivity : AppCompatActivity() {
         checkForApkUpdate()
         if (session != null) {
             loadSpaces()
+            showFriendHome()
         }
     }
 
@@ -176,6 +177,68 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var spaceTitle: TextView
 
+    private lateinit var friendHome: FriendHomePane
+    private lateinit var channelNavigation: LinearLayout
+    private var friendsRequest = 0
+
+    private fun showFriendHome() {
+        chatPane?.close()
+        channelNavigation.visibility = View.GONE
+        friendHome.visibility = View.VISIBLE
+        loadFriends()
+    }
+
+    private fun showChannelNavigation() {
+        friendHome.visibility = View.GONE
+        channelNavigation.visibility = View.VISIBLE
+    }
+
+    private fun loadFriends() {
+        val current = session ?: return
+        val request = ++friendsRequest
+        friendHome.render(emptyList(), true, null)
+        lifecycleScope.launch {
+            val result = runCatching { BackspaceApi.getHomeFriends(current.token) }
+            if (request != friendsRequest || session?.token != current.token) return@launch
+            result.onSuccess { friendHome.render(it, false, null) }
+                .onFailure { friendHome.render(emptyList(), false, it.message ?: "친구 목록을 불러오지 못했습니다") }
+        }
+    }
+
+    private fun addHomeFriend() {
+        val current = session ?: return
+        val input = EditText(this).apply {
+            hint = "사용자 이름"
+            isSingleLine = true
+        }
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("친구 추가")
+            .setView(input)
+            .setNegativeButton("취소", null)
+            .setPositiveButton("요청 보내기", null)
+            .show()
+        val send = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+        send.setOnClickListener {
+            val username = input.text.toString().trim()
+            if (username.isEmpty()) {
+                input.error = "사용자 이름을 입력하세요"
+                return@setOnClickListener
+            }
+            send.isEnabled = false
+            lifecycleScope.launch {
+                val result = runCatching { BackspaceApi.sendHomeFriendRequest(current.token, username) }
+                if (!dialog.isShowing || session?.token != current.token) return@launch
+                send.isEnabled = true
+                result.onSuccess {
+                    dialog.dismiss()
+                    android.widget.Toast.makeText(this@MainActivity, "친구 요청을 보냈습니다", android.widget.Toast.LENGTH_SHORT).show()
+                }.onFailure {
+                    input.error = it.message ?: "친구 요청을 보내지 못했습니다"
+                }
+            }
+        }
+    }
+
     private fun buildMainView(): LinearLayout {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -200,7 +263,9 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
             setTextColor(COLOR_TEXT)
         }
-        val refreshBtn = styledButton("새로고침", COLOR_SURFACE) { loadSpaces() }
+        val refreshBtn = styledButton("새로고침", COLOR_SURFACE) {
+            if (friendHome.visibility == View.VISIBLE) loadFriends() else loadSpaces()
+        }
         val logoutBtn = styledButton("로그아웃", COLOR_SURFACE) { logout() }
         header.addView(userTitleText, LinearLayout.LayoutParams(0, WRAP, 1f))
         header.addView(refreshBtn, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) })
@@ -214,7 +279,9 @@ class MainActivity : AppCompatActivity() {
 
         val spacesHeader = android.widget.ImageView(this).apply {
             setImageResource(R.mipmap.ic_backspace)
-            contentDescription = "Backspace"
+            contentDescription = "Backspace 친구 홈"
+            isFocusable = true
+            setOnClickListener { showFriendHome() }
             scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
         }
         val spacesScroll = ScrollView(this).apply {
@@ -277,6 +344,12 @@ class MainActivity : AppCompatActivity() {
             background = roundedBg(COLOR_CARD, 16)
             setPadding(dp(6), dp(12), dp(6), dp(6))
             addView(spacesHeader, LinearLayout.LayoutParams(MATCH, dp(42)).apply { bottomMargin = dp(12) })
+            val chatButton = styledButton("채팅", COLOR_SURFACE) { showChannelNavigation() }.apply {
+                setPadding(dp(2), 0, dp(2), 0)
+                minHeight = dp(48)
+                textSize = 13f
+            }
+            addView(chatButton, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) })
             addView(spacesScroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
         }
         val channelPane = LinearLayout(this).apply {
@@ -290,10 +363,24 @@ class MainActivity : AppCompatActivity() {
         }
         channelsHeader.text = "채널"; val chat = TextChatPane(this, channelPane).also { chatPane = it }
         body.addView(rail, LinearLayout.LayoutParams(dp(64), MATCH).apply { marginEnd = dp(10) })
-        body.addView(channelPane, LinearLayout.LayoutParams(0, MATCH, 1f)); body.addView(chat, LinearLayout.LayoutParams(0, MATCH, 1f))
-        container.addView(body, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { topMargin = dp(6) })
+        val pane = android.widget.FrameLayout(this)
+        channelNavigation = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(64))
+            visibility = View.GONE
+            addView(channelPane, LinearLayout.LayoutParams(0, MATCH, 1f))
+            addView(chat, LinearLayout.LayoutParams(0, MATCH, 1f))
+        }
+        friendHome = FriendHomePane(this, ::addHomeFriend, ::loadFriends)
+        pane.addView(channelNavigation, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+        pane.addView(friendHome, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+        body.addView(pane, LinearLayout.LayoutParams(0, MATCH, 1f))
+        val content = android.widget.FrameLayout(this)
+        content.addView(body, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+        header.elevation = dp(8).toFloat()
+        content.addView(header, android.widget.FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
+        container.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { topMargin = dp(6) })
         container.addView(voiceCard, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
-        container.addView(header, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
         return container
     }
 
@@ -339,6 +426,7 @@ class MainActivity : AppCompatActivity() {
                     loginStatusText.text = ""
                     renderAuthMode()
                     loadSpaces()
+                    showFriendHome()
                 }
                 .onFailure { err ->
                     loginStatusText.text = err.message ?: "로그인에 실패했습니다"
@@ -466,6 +554,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 setOnClickListener {
+                    showChannelNavigation()
                     if (selectedSpaceId == space.id) { chatPane?.close(); return@setOnClickListener }
                     selectedSpaceId = space.id; chatPane?.close(); categories = emptyList(); channels = emptyList()
                     renderSpaces()

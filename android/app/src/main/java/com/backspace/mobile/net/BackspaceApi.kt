@@ -169,6 +169,24 @@ object BackspaceApi {
         val req = Request.Builder().url(apiUrl("channels", channelId, "messages").build()).header("Authorization", "Bearer $token").post(body).build()
         parseMessage(JSONObject(executeForBody(req))) ?: throw IOException("메시지 응답이 올바르지 않습니다")
     }
+    suspend fun getHomeFriends(token: String): List<com.backspace.mobile.HomeFriend> = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(apiUrl("social", "friends").build())
+            .header("Authorization", "Bearer $token").build()
+        val friends = JSONArray(executeForBody(request))
+        (0 until friends.length()).mapNotNull { index ->
+            val friend = friends.optJSONObject(index) ?: return@mapNotNull null
+            val username = friend.optStr("username") ?: return@mapNotNull null
+            com.backspace.mobile.HomeFriend(friend.optStr("displayName") ?: username, username, friend.optStr("status"))
+        }
+    }
+
+    suspend fun sendHomeFriendRequest(token: String, username: String): Unit = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("username", username).toString().toRequestBody(jsonMediaType)
+        val request = Request.Builder().url(apiUrl("social", "requests").build())
+            .header("Authorization", "Bearer $token").post(body).build()
+        executeForBody(request)
+    }
+
     private fun apiUrl(vararg segs: String) = baseUrl.toHttpUrl().newBuilder().addPathSegment("api").apply { segs.forEach { addPathSegment(it) } }
     private fun parseMessage(o: JSONObject): com.backspace.mobile.data.MessageItem? {
         val id = o.optStr("id") ?: return null; val u = o.optJSONObject("user")
