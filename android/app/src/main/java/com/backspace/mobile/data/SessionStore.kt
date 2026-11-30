@@ -1,0 +1,32 @@
+package com.backspace.mobile.data
+
+import android.content.Context
+
+class SessionStore(context: Context) {
+    private val prefs = context.getSharedPreferences("backspace_session", Context.MODE_PRIVATE)
+
+    fun load(): AuthSession? {
+        val token = prefs.getString(KEY_TOKEN, null)?.takeIf { it.isNotBlank() } ?: return null
+        val username = prefs.getString(KEY_USERNAME, "").orEmpty()
+        val displayName = prefs.getString(KEY_DISPLAY_NAME, username).orEmpty().ifBlank { username }
+        return AuthSession(token = token, username = username, displayName = displayName)
+    }
+
+    fun save(session: AuthSession) {
+        prefs.edit()
+            .putString(KEY_TOKEN, session.token)
+            .putString(KEY_USERNAME, session.username)
+            .putString(KEY_DISPLAY_NAME, session.displayName)
+            .apply()
+    }
+
+    fun clear() {
+        prefs.edit().clear().apply()
+    }
+
+    private companion object {
+        const val KEY_TOKEN = "token"
+        const val KEY_USERNAME = "username"
+        const val KEY_DISPLAY_NAME = "display_name"
+    }
+}

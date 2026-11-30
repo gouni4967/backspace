@@ -1,0 +1,479 @@
+package com.backspace.mobile
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.backspace.mobile.data.AuthSession
+import com.backspace.mobile.data.ChannelItem
+import com.backspace.mobile.data.SessionStore
+import com.backspace.mobile.data.SpaceItem
+import com.backspace.mobile.net.BackspaceApi
+import com.backspace.mobile.voice.VoicePhase
+import com.backspace.mobile.voice.VoiceSessionService
+import com.backspace.mobile.voice.VoiceStateStore
+import com.backspace.mobile.voice.VoiceUiState
+import kotlinx.coroutines.launch
+
+class MainActivity : AppCompatActivity() {
+    private lateinit var sessionStore: SessionStore
+    private var session: AuthSession? = null
+    private var spaces: List<SpaceItem> = emptyList()
+    private var selectedSpaceId: String? = null
+    private var channels: List<ChannelItem> = emptyList()
+    private var pendingJoinChannel: ChannelItem? = null
+    private var voiceState: VoiceUiState = VoiceUiState()
+
+    private lateinit var loginContainer: LinearLayout
+    private lateinit var mainContainer: LinearLayout
+    private lateinit var usernameInput: EditText
+    private lateinit var passwordInput: EditText
+    private lateinit var loginButton: Button
+    private lateinit var loginStatusText: TextView
+
+    private lateinit var userTitleText: TextView
+    private lateinit var statusBannerText: TextView
+    private lateinit var spacesRow: LinearLayout
+    private lateinit var channelsList: LinearLayout
+
+    private lateinit var voiceCard: LinearLayout
+    private lateinit var voiceTitleText: TextView
+    private lateinit var voiceDetailText: TextView
+    private lateinit var muteButton: Button
+    private lateinit var leaveButton: Button
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val micGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val target = pendingJoinChannel
+        pendingJoinChannel = null
+        if (micGranted && target != null) {
+            startVoiceJoin(target)
+        } else if (!micGranted) {
+            statusBannerText.text = "음성 채널 참가를 위해 마이크 권한이 필요합니다"
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        sessionStore = SessionStore(this)
+        session = sessionStore.load()
+
+        setContentView(buildUi())
+        observeVoiceState()
+        renderAuthMode()
+        if (session != null) {
+            loadSpaces()
+        }
+    }
+
+    private fun buildUi(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(COLOR_BG)
+            layoutParams = ViewGroup.LayoutParams(MATCH, MATCH)
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+
+        loginContainer = buildLoginView()
+        mainContainer = buildMainView()
+        root.addView(loginContainer, LinearLayout.LayoutParams(MATCH, MATCH))
+        root.addView(mainContainer, LinearLayout.LayoutParams(MATCH, MATCH))
+        return root
+    }
+
+    private fun buildLoginView(): LinearLayout {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(24), dp(24), dp(24), dp(24))
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(COLOR_CARD, 14)
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+        }
+        val title = TextView(this).apply {
+            text = "Backspace"
+            textSize = 24f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(COLOR_TEXT)
+        }
+        val subtitle = TextView(this).apply {
+            text = "음성 채널 모바일 로그인"
+            textSize = 13f
+            setTextColor(COLOR_MUTED)
+            setPadding(0, dp(4), 0, dp(16))
+        }
+        usernameInput = EditText(this).apply {
+            hint = "아이디"
+            setTextColor(COLOR_TEXT)
+            setHintTextColor(COLOR_MUTED)
+            background = roundedBg(COLOR_SURFACE, 10)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            isSingleLine = true
+        }
+        passwordInput = EditText(this).apply {
+            hint = "비밀번호"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setTextColor(COLOR_TEXT)
+            setHintTextColor(COLOR_MUTED)
+            background = roundedBg(COLOR_SURFACE, 10)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            isSingleLine = true
+        }
+        loginButton = styledButton("로그인", COLOR_ACCENT) {
+            performLogin()
+        }
+        loginStatusText = TextView(this).apply {
+            textSize = 13f
+            setTextColor(COLOR_DANGER)
+            setPadding(0, dp(10), 0, 0)
+        }
+
+        card.addView(title)
+        card.addView(subtitle)
+        card.addView(usernameInput, LinearLayout.LayoutParams(MATCH, WRAP))
+        card.addView(passwordInput, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
+        card.addView(loginButton, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(14) })
+        card.addView(loginStatusText)
+        box.addView(card, LinearLayout.LayoutParams(MATCH, WRAP))
+        return box
+    }
+
+    private fun buildMainView(): LinearLayout {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        userTitleText = TextView(this).apply {
+            textSize = 17f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(COLOR_TEXT)
+        }
+        val refreshBtn = styledButton("새로고침", COLOR_SURFACE) { loadSpaces() }
+        val logoutBtn = styledButton("로그아웃", COLOR_SURFACE) { logout() }
+        header.addView(userTitleText, LinearLayout.LayoutParams(0, WRAP, 1f))
+        header.addView(refreshBtn, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) })
+        header.addView(logoutBtn, LinearLayout.LayoutParams(WRAP, WRAP))
+
+        statusBannerText = TextView(this).apply {
+            textSize = 12f
+            setTextColor(COLOR_MUTED)
+            setPadding(0, dp(8), 0, dp(6))
+        }
+
+        val spacesHeader = sectionLabel("스페이스")
+        val spacesScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+        }
+        spacesRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        spacesScroll.addView(spacesRow)
+
+        val channelsHeader = sectionLabel("음성 채널")
+        val channelsScroll = ScrollView(this)
+        channelsList = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        channelsScroll.addView(channelsList, ViewGroup.LayoutParams(MATCH, WRAP))
+
+        voiceCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg(COLOR_CARD, 12)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            visibility = View.GONE
+        }
+        voiceTitleText = TextView(this).apply {
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(COLOR_TEXT)
+        }
+        voiceDetailText = TextView(this).apply {
+            textSize = 12f
+            setTextColor(COLOR_MUTED)
+            setPadding(0, dp(4), 0, dp(10))
+        }
+        val voiceButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        muteButton = styledButton("음소거", COLOR_SURFACE) {
+            VoiceSessionService.toggleMute(this)
+        }
+        leaveButton = styledButton("나가기", COLOR_DANGER) {
+            VoiceSessionService.leave(this)
+        }
+        voiceButtons.addView(muteButton, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = dp(8) })
+        voiceButtons.addView(leaveButton, LinearLayout.LayoutParams(0, WRAP, 1f))
+        voiceCard.addView(voiceTitleText)
+        voiceCard.addView(voiceDetailText)
+        voiceCard.addView(voiceButtons)
+
+        container.addView(header, LinearLayout.LayoutParams(MATCH, WRAP))
+        container.addView(statusBannerText, LinearLayout.LayoutParams(MATCH, WRAP))
+        container.addView(spacesHeader, LinearLayout.LayoutParams(MATCH, WRAP))
+        container.addView(spacesScroll, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) })
+        container.addView(channelsHeader, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(14) })
+        container.addView(channelsScroll, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { topMargin = dp(6) })
+        container.addView(voiceCard, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
+        return container
+    }
+
+    private fun observeVoiceState() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                VoiceStateStore.state.collect { state ->
+                    voiceState = state
+                    renderVoiceBar()
+                    renderChannels()
+                }
+            }
+        }
+    }
+
+    private fun renderAuthMode() {
+        val current = session
+        if (current == null) {
+            loginContainer.visibility = View.VISIBLE
+            mainContainer.visibility = View.GONE
+        } else {
+            loginContainer.visibility = View.GONE
+            mainContainer.visibility = View.VISIBLE
+            userTitleText.text = "Backspace · ${current.displayName}"
+        }
+    }
+
+    private fun performLogin() {
+        val user = usernameInput.text.toString().trim()
+        val pass = passwordInput.text.toString()
+        if (user.isBlank() || pass.isBlank()) {
+            loginStatusText.text = "아이디와 비밀번호를 입력하세요"
+            return
+        }
+        loginButton.isEnabled = false
+        loginStatusText.text = "로그인 중..."
+        lifecycleScope.launch {
+            runCatching { BackspaceApi.login(user, pass) }
+                .onSuccess { auth ->
+                    sessionStore.save(auth)
+                    session = auth
+                    passwordInput.text.clear()
+                    loginStatusText.text = ""
+                    renderAuthMode()
+                    loadSpaces()
+                }
+                .onFailure { err ->
+                    loginStatusText.text = err.message ?: "로그인에 실패했습니다"
+                }
+            loginButton.isEnabled = true
+        }
+    }
+
+    private fun loadSpaces() {
+        val current = session ?: return
+        statusBannerText.text = "스페이스 불러오는 중..."
+        lifecycleScope.launch {
+            runCatching { BackspaceApi.getSpaces(current.token) }
+                .onSuccess { list ->
+                    spaces = list
+                    if (selectedSpaceId == null || list.none { it.id == selectedSpaceId }) {
+                        selectedSpaceId = list.firstOrNull()?.id
+                    }
+                    renderSpaces()
+                    val spaceId = selectedSpaceId
+                    if (spaceId != null) {
+                        loadVoiceChannels(spaceId)
+                    } else {
+                        channels = emptyList()
+                        renderChannels()
+                        statusBannerText.text = "참여 가능한 스페이스가 없습니다"
+                    }
+                }
+                .onFailure { err ->
+                    statusBannerText.text = err.message ?: "스페이스 목록 조회 실패"
+                }
+        }
+    }
+
+    private fun loadVoiceChannels(spaceId: String) {
+        val current = session ?: return
+        statusBannerText.text = "음성 채널 불러오는 중..."
+        lifecycleScope.launch {
+            runCatching { BackspaceApi.getVoiceChannels(current.token, spaceId) }
+                .onSuccess { list ->
+                    channels = list
+                    renderChannels()
+                    statusBannerText.text = if (list.isEmpty()) "음성 채널이 없습니다" else "음성 채널 ${list.size}개"
+                }
+                .onFailure { err ->
+                    statusBannerText.text = err.message ?: "채널 목록 조회 실패"
+                }
+        }
+    }
+
+    private fun renderSpaces() {
+        spacesRow.removeAllViews()
+        spaces.forEach { space ->
+            val selected = space.id == selectedSpaceId
+            val btn = styledButton(space.name, if (selected) COLOR_ACCENT else COLOR_SURFACE) {
+                selectedSpaceId = space.id
+                renderSpaces()
+                loadVoiceChannels(space.id)
+            }
+            spacesRow.addView(btn, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) })
+        }
+    }
+
+    private fun renderChannels() {
+        channelsList.removeAllViews()
+        channels.forEach { ch ->
+            val active = voiceState.channelId == ch.id && voiceState.phase != VoicePhase.IDLE && voiceState.phase != VoicePhase.ERROR
+            val label = if (active) "[참여 중] ${ch.name}" else ch.name
+            val row = Button(this).apply {
+                text = label
+                isAllCaps = false
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setTextColor(COLOR_TEXT)
+                background = roundedBg(if (active) COLOR_ACTIVE else COLOR_CARD, 10)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                setOnClickListener { requestJoinVoice(ch) }
+            }
+            channelsList.addView(row, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
+        }
+    }
+
+    private fun renderVoiceBar() {
+        if (voiceState.phase == VoicePhase.IDLE) {
+            voiceCard.visibility = View.GONE
+            return
+        }
+        voiceCard.visibility = View.VISIBLE
+        val statusLabel = when (voiceState.phase) {
+            VoicePhase.CONNECTING -> "연결 중"
+            VoicePhase.CONNECTED -> if (voiceState.muted) "연결됨 (음소거)" else "연결됨"
+            VoicePhase.RECONNECTING -> "재연결 중"
+            VoicePhase.ERROR -> "오류"
+            VoicePhase.IDLE -> ""
+        }
+        val wsLabel = if (voiceState.wsReady) "WS 준비됨" else "WS 대기"
+        voiceTitleText.text = "${voiceState.channelName ?: "음성 채널"} · $statusLabel"
+        val detail = buildString {
+            append(wsLabel)
+            if (voiceState.participants.isNotEmpty()) {
+                append(" · 참여자: ")
+                append(voiceState.participants.joinToString(", "))
+            }
+            voiceState.message?.takeIf { it.isNotBlank() }?.let {
+                append("\n")
+                append(it)
+            }
+        }
+        voiceDetailText.text = detail
+        muteButton.text = if (voiceState.muted) "음소거 해제" else "음소거"
+        val connected = voiceState.phase == VoicePhase.CONNECTED || voiceState.phase == VoicePhase.RECONNECTING
+        muteButton.isEnabled = connected
+    }
+
+    private fun requestJoinVoice(channel: ChannelItem) {
+        val needed = mutableListOf<String>()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            needed.add(Manifest.permission.RECORD_AUDIO)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (needed.isNotEmpty()) {
+            pendingJoinChannel = channel
+            permissionLauncher.launch(needed.toTypedArray())
+            return
+        }
+        startVoiceJoin(channel)
+    }
+
+    private fun startVoiceJoin(channel: ChannelItem) {
+        val current = session ?: return
+        VoiceSessionService.join(this, current.token, channel.id, channel.name)
+    }
+
+    private fun logout() {
+        VoiceSessionService.leave(this)
+        sessionStore.clear()
+        session = null
+        spaces = emptyList()
+        channels = emptyList()
+        selectedSpaceId = null
+        renderAuthMode()
+    }
+
+    private fun sectionLabel(label: String): TextView = TextView(this).apply {
+        text = label
+        textSize = 13f
+        setTypeface(null, Typeface.BOLD)
+        setTextColor(COLOR_MUTED)
+    }
+
+    private fun styledButton(label: String, bgColor: Int, onClick: () -> Unit): Button = Button(this).apply {
+        text = label
+        isAllCaps = false
+        setTextColor(COLOR_TEXT)
+        background = roundedBg(bgColor, 10)
+        setPadding(dp(14), dp(10), dp(14), dp(10))
+        setOnClickListener { onClick() }
+    }
+
+    private fun roundedBg(color: Int, radiusDp: Int): GradientDrawable = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(radiusDp).toFloat()
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    private companion object {
+        const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+        const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+
+        val COLOR_BG = Color.parseColor("#111318")
+        val COLOR_CARD = Color.parseColor("#1B1F2A")
+        val COLOR_SURFACE = Color.parseColor("#272D3D")
+        val COLOR_ACCENT = Color.parseColor("#5865F2")
+        val COLOR_ACTIVE = Color.parseColor("#245942")
+        val COLOR_DANGER = Color.parseColor("#C93B4B")
+        val COLOR_TEXT = Color.parseColor("#F2F4F8")
+        val COLOR_MUTED = Color.parseColor("#9AA4B5")
+    }
+}
