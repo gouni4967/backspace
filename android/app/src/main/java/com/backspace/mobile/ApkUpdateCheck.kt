@@ -99,10 +99,31 @@ object ApkUpdateCheck {
             .build()
 
         client.newCall(request).execute().use { response ->
-            if (response.code != 200) return null
+            if (response.isSuccessful) {
+                val body = response.body ?: return null
+                val payload = readBodyBounded(body) ?: return null
+                return parseReleaseUpdate(payload, currentVersionCode)
+            }
+            if (response.code != 403 && response.code != 429) return null
+        }
+
+        val fallback = Request.Builder()
+            .url("https://github.com/$REPO_OWNER/$REPO_NAME/releases/expanded_assets/$RELEASE_TAG")
+            .header("User-Agent", "backspace-android")
+            .build()
+        return client.newCall(fallback).execute().use { response ->
+            if (!response.isSuccessful) return null
             val body = response.body ?: return null
-            val payload = readBodyBounded(body) ?: return null
-            return parseReleaseUpdate(payload, currentVersionCode)
+            val html = readBodyBounded(body) ?: return null
+            val linkPrefix = "href=\"/$REPO_OWNER/$REPO_NAME/releases/download/$RELEASE_TAG/"
+            val links = Regex(Regex.escape(linkPrefix) + "(backspace-android-[1-9][0-9]*[.]apk)\"")
+            links.findAll(html).mapNotNull { link ->
+                val name = link.groupValues[1]
+                val version = ASSET_NAME_REGEX.matchEntire(name)?.groupValues?.get(1)?.toIntOrNull()
+                    ?: return@mapNotNull null
+                if (version <= currentVersionCode) return@mapNotNull null
+                ApkUpdateInfo(versionCode = version, assetName = name, downloadUrl = "$DOWNLOAD_URL_PREFIX$name")
+            }.maxByOrNull { it.versionCode }
         }
     }
 
