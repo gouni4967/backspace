@@ -208,10 +208,10 @@ class FriendHomePane(
     private fun dp(v: Int): Int = if (v == 0) 0 else (v * resources.displayMetrics.density).toInt().coerceAtLeast(1)
 
     private companion object {
-        val BG = 0xFF0E1317.toInt(); val SURFACE = 0xFF161E24.toInt(); val CARD = 0xFF151D23.toInt(); val BORDER = 0xFF24313A.toInt()
-        val TEAL = 0xFF14B8A6.toInt(); val TEAL_SOFT = 0xFF5EEAD4.toInt(); val TEAL_ON_FILL = 0xFF061617.toInt(); val AVATAR_RING = 0xFF23474B.toInt()
+        val BG = 0xFF13131A.toInt(); val SURFACE = 0xFF1A1A23.toInt(); val CARD = 0xFF1A1A23.toInt(); val BORDER = 0xFF343440.toInt()
+        val TEAL = 0xFF7C6CF6.toInt(); val TEAL_SOFT = 0xFFC4B5FD.toInt(); val TEAL_ON_FILL = 0xFF0B0B10.toInt(); val AVATAR_RING = 0xFF423867.toInt()
         val TEXT_PRIMARY = 0xFFF1F5F9.toInt(); val TEXT_SECONDARY = 0xFF94A3B8.toInt(); val TEXT_MUTED = 0xFF64748B.toInt()
         val ERR_BG = 0xFF28161A.toInt(); val ERR_BORDER = 0xFF7F1D1D.toInt(); val ERR_TEXT = 0xFFFECACA.toInt(); val ERR_BTN_BG = 0xFF3F1D24.toInt(); val ERR_BTN_TEXT = 0xFFFEE2E2.toInt()
-        val AVATAR_TINTS = intArrayOf(0xFF133336.toInt(), 0xFF192B38.toInt(), 0xFF153830.toInt(), 0xFF1F2B36.toInt())
+        val AVATAR_TINTS = intArrayOf(0xFF2C254C.toInt(), 0xFF26233D.toInt(), 0xFF302951.toInt(), 0xFF252530.toInt())
     }
 }

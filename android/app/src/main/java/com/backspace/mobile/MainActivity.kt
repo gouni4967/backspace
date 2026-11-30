@@ -249,7 +249,9 @@ class MainActivity : AppCompatActivity() {
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = roundedBg(COLOR_CARD, 20)
+            background = roundedBg(COLOR_SURFACE, 20).apply {
+                setStroke(dp(1), Color.parseColor("#484354"))
+            }
             setPadding(dp(12), dp(4), dp(6), dp(4))
         }
         val profileLogo = android.widget.ImageView(this).apply {
@@ -367,15 +369,19 @@ class MainActivity : AppCompatActivity() {
         val body = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val rail = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg(COLOR_CARD, 16)
+            background = roundedBg(COLOR_BG, 16)
             setPadding(dp(6), dp(12), dp(6), dp(6))
+            spacesScroll.setPadding(0, 0, 0, dp(68))
+            spacesScroll.clipToPadding = false
             addView(spacesHeader, LinearLayout.LayoutParams(MATCH, dp(42)).apply { bottomMargin = dp(12) })
-            val chatButton = styledButton("채팅", COLOR_SURFACE) { showChannelNavigation() }.apply {
-                setPadding(dp(2), 0, dp(2), 0)
-                minHeight = dp(48)
-                textSize = 13f
+            val chatButton = android.widget.ImageButton(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_chat_nav)
+                scaleType = android.widget.ImageView.ScaleType.CENTER
+                contentDescription = "채팅"
+                background = roundedBg(COLOR_SURFACE, 15)
+                setOnClickListener { showChannelNavigation() }
             }
-            addView(chatButton, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) })
+            addView(chatButton, LinearLayout.LayoutParams(MATCH, dp(48)).apply { bottomMargin = dp(12) })
             addView(spacesScroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
         }
         val channelPane = LinearLayout(this).apply {
@@ -512,17 +518,17 @@ class MainActivity : AppCompatActivity() {
         val ctx = this
         spacesRow.removeAllViews()
         spaceTitle.text = spaces.firstOrNull { it.id == selectedSpaceId }?.name ?: "스페이스"
-        val tealAccent = android.graphics.Color.parseColor("#2DD4BF")
-        val selectedFill = android.graphics.Color.parseColor("#124847")
-        val idleFill = android.graphics.Color.parseColor("#1A2328")
-        val idleStroke = android.graphics.Color.parseColor("#28353C")
-        val selectedText = android.graphics.Color.parseColor("#F0FDFA")
-        val idleText = android.graphics.Color.parseColor("#B6C7CF")
-        val rippleColor = android.graphics.Color.parseColor("#332DD4BF")
+        val tealAccent = android.graphics.Color.parseColor("#C4B5FD")
+        val selectedFill = android.graphics.Color.parseColor("#3B3165")
+        val idleFill = android.graphics.Color.parseColor("#252530")
+        val idleStroke = android.graphics.Color.parseColor("#343440")
+        val selectedText = android.graphics.Color.parseColor("#F3EEFF")
+        val idleText = android.graphics.Color.parseColor("#D8D8DE")
+        val rippleColor = android.graphics.Color.parseColor("#33C4B5FD")
         spaces.forEach { space ->
             val selected = space.id == selectedSpaceId
             val initials = space.name.trim().take(2).uppercase().ifEmpty { "?" }
-            val corner = dp(if (selected) 14 else 18).toFloat()
+            val corner = dp(15).toFloat()
             val tileBg = android.graphics.drawable.GradientDrawable().apply {
                 shape = android.graphics.drawable.GradientDrawable.RECTANGLE
                 cornerRadius = corner
@@ -807,13 +813,13 @@ class MainActivity : AppCompatActivity() {
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 
-        val COLOR_BG = Color.parseColor("#101619")
-        val COLOR_CARD = Color.parseColor("#192529")
-        val COLOR_SURFACE = Color.parseColor("#27363A")
-        val COLOR_ACCENT = Color.parseColor("#146F66")
-        val COLOR_ACTIVE = Color.parseColor("#1A5048")
+        val COLOR_BG = Color.parseColor("#0B0B10")
+        val COLOR_CARD = Color.parseColor("#1A1A23")
+        val COLOR_SURFACE = Color.parseColor("#252530")
+        val COLOR_ACCENT = Color.parseColor("#7C6CF6")
+        val COLOR_ACTIVE = Color.parseColor("#302951")
         val COLOR_DANGER = Color.parseColor("#C93B4B")
-        val COLOR_TEXT = Color.parseColor("#F2F4F8")
-        val COLOR_MUTED = Color.parseColor("#9AA4B5")
+        val COLOR_TEXT = Color.parseColor("#EFEFEF")
+        val COLOR_MUTED = Color.parseColor("#A0A0AA")
     }
 }
