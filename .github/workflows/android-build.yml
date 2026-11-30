@@ -103,6 +103,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.build.outputs.signed_artifact_id }}
           path: signed
+          merge-multiple: true
       - name: Publish Android update
         env:
           GH_TOKEN: ${{ github.token }}
@@ -112,7 +113,10 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           apks=(signed/backspace-android-*.apk)
-          [[ "${#apks[@]}" == 1 ]]
+          if [[ "${#apks[@]}" != 1 ]]; then
+            echo "Expected one signed APK in signed/, found ${#apks[@]}."
+            exit 1
+          fi
           apk="${apks[0]}"
           tag=android-latest
           if meta="$(gh release view "$tag" --json isDraft,isPrerelease,assets)"; then
