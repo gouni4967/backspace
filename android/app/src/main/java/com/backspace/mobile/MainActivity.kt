@@ -85,6 +85,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(buildUi())
         observeVoiceState()
         renderAuthMode()
+        checkForApkUpdate()
         if (session != null) {
             loadSpaces()
         }
