@@ -40,7 +40,8 @@ class MainActivity : AppCompatActivity() {
     private var session: AuthSession? = null
     private var spaces: List<SpaceItem> = emptyList()
     private var selectedSpaceId: String? = null
-    private var channels: List<ChannelItem> = emptyList()
+    private var categories: List<com.backspace.mobile.data.CategoryItem> = emptyList(); private var channels: List<ChannelItem> = emptyList()
+    private var channelsLoading = false; private var channelsError: String? = null; private var spacesReqId = 0; private var detailReqId = 0; private var chatPane: TextChatPane? = null
     private var pendingJoinChannel: ChannelItem? = null
     private var voiceState: VoiceUiState = VoiceUiState()
 
@@ -97,7 +98,7 @@ class MainActivity : AppCompatActivity() {
             layoutParams = ViewGroup.LayoutParams(MATCH, MATCH)
         }
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
@@ -232,7 +233,7 @@ class MainActivity : AppCompatActivity() {
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
-        val channelsHeader = sectionLabel("채널")
+        val channelsHeader = sectionLabel("음성 채널")
         val channelsScroll = ScrollView(this)
         channelsList = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -287,8 +288,9 @@ class MainActivity : AppCompatActivity() {
             addView(channelsHeader, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
             addView(channelsScroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
         }
+        channelsHeader.text = "채널"; val chat = TextChatPane(this, channelPane).also { chatPane = it }
         body.addView(rail, LinearLayout.LayoutParams(dp(64), MATCH).apply { marginEnd = dp(10) })
-        body.addView(channelPane, LinearLayout.LayoutParams(0, MATCH, 1f))
+        body.addView(channelPane, LinearLayout.LayoutParams(0, MATCH, 1f)); body.addView(chat, LinearLayout.LayoutParams(0, MATCH, 1f))
         container.addView(body, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { topMargin = dp(6) })
         container.addView(voiceCard, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
         container.addView(header, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(8) })
@@ -346,11 +348,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadSpaces() {
-        val current = session ?: return
+        val current = session ?: return; val reqId = ++spacesReqId
         statusBannerText.text = "스페이스 불러오는 중..."
         lifecycleScope.launch {
             runCatching { BackspaceApi.getSpaces(current.token) }
                 .onSuccess { list ->
+                    if (reqId != spacesReqId || session?.token != current.token) return@onSuccess
                     spaces = list
                     if (selectedSpaceId == null || list.none { it.id == selectedSpaceId }) {
                         selectedSpaceId = list.firstOrNull()?.id
@@ -358,32 +361,34 @@ class MainActivity : AppCompatActivity() {
                     renderSpaces()
                     val spaceId = selectedSpaceId
                     if (spaceId != null) {
-                        loadChannels(spaceId)
+                        loadVoiceChannels(spaceId)
                     } else {
-                        channels = emptyList()
+                        detailReqId++; categories = emptyList(); channels = emptyList(); channelsLoading = false; channelsError = null; chatPane?.close()
                         renderChannels()
                         statusBannerText.text = "참여 가능한 스페이스가 없습니다"
                     }
                 }
                 .onFailure { err ->
-                    statusBannerText.text = err.message ?: "스페이스 목록 조회 실패"
+                    if (reqId == spacesReqId && session?.token == current.token) statusBannerText.text = err.message ?: "스페이스 목록 조회 실패"
                 }
         }
     }
 
-    private fun loadChannels(spaceId: String) {
-        val current = session ?: return
-        statusBannerText.text = "채널 불러오는 중..."
+    private fun loadVoiceChannels(spaceId: String) {
+        val current = session ?: return; val reqId = ++detailReqId
+        if (chatPane?.spaceId != null && chatPane?.spaceId != spaceId) chatPane?.close()
+        channelsLoading = true; channelsError = null; statusBannerText.text = "채널 불러오는 중..."; renderChannels()
         lifecycleScope.launch {
-            runCatching { BackspaceApi.getChannels(current.token, spaceId) }
-                .onSuccess { list ->
-                    if (session !== current || selectedSpaceId != spaceId) return@onSuccess
-                    channels = list
-                    renderChannels()
-                    statusBannerText.text = if (list.isEmpty()) "채널이 없습니다" else "채널 ${list.size}개"
+            runCatching { BackspaceApi.getSpaceDetail(current.token, spaceId) }
+                .onSuccess { detail ->
+                    if (reqId != detailReqId || selectedSpaceId != spaceId || session?.token != current.token) return@onSuccess
+                    channelsLoading = false; channelsError = null; categories = detail.categories; channels = detail.channels; renderChannels()
+                    statusBannerText.text = if (channels.isEmpty()) "접근 가능한 채널이 없습니다" else "텍스트 ${channels.count { it.isText }}개 · 음성 ${channels.count { !it.isText }}개"
+                    chatPane?.currentId()?.let { id -> channels.firstOrNull { it.id == id && it.isText }?.let { chatPane?.sync(current.token, it) } ?: run { chatPane?.close(); statusBannerText.text = "선택한 채널에 더 이상 접근할 수 없습니다" } }
                 }
                 .onFailure { err ->
-                    statusBannerText.text = err.message ?: "채널 목록 조회 실패"
+                    if (reqId != detailReqId || selectedSpaceId != spaceId || session?.token != current.token) return@onFailure
+                    channelsLoading = false; channelsError = err.message ?: "채널 목록 조회 실패"; statusBannerText.text = channelsError; renderChannels()
                 }
         }
     }
@@ -461,9 +466,10 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 setOnClickListener {
-                    selectedSpaceId = space.id
+                    if (selectedSpaceId == space.id) { chatPane?.close(); return@setOnClickListener }
+                    selectedSpaceId = space.id; chatPane?.close(); categories = emptyList(); channels = emptyList()
                     renderSpaces()
-                    loadChannels(space.id)
+                    loadVoiceChannels(space.id)
                 }
                 addView(
                     indicator,
@@ -492,21 +498,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun openTextChannel(channel: ChannelItem) {
-        val current = session ?: return
-        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle(channel.name).setMessage("메시지 불러오는 중...")
-            .setPositiveButton("닫기", null).show()
-        lifecycleScope.launch {
-            val result = runCatching { BackspaceApi.getRecentMessages(current.token, channel.id) }
-            if (!dialog.isShowing || session !== current) return@launch
-            dialog.setMessage(result.fold(
-                onSuccess = { it.joinToString("\n\n").ifBlank { "표시할 텍스트 메시지가 없습니다" } },
-                onFailure = { it.message ?: "메시지를 불러오지 못했습니다" },
-            ))
-        }
-    }
-
     private fun renderChannels() {
         val ctx = this
         channelsList.removeAllViews()
@@ -526,14 +517,11 @@ class MainActivity : AppCompatActivity() {
         val idlePillText = android.graphics.Color.parseColor("#A9BDC7")
         val idleIconColor = android.graphics.Color.parseColor("#9BB0BA")
         val rippleColor = android.graphics.Color.parseColor("#2E2DD4BF")
-        channels.groupBy { it.category }.forEach { (category, rows) ->
-            if (category != null) channelsList.addView(sectionLabel(category))
-            rows.forEach row@{ ch ->
-                if (ch.type == "text") {
-                    channelsList.addView(styledButton("#  ${ch.name}", COLOR_SURFACE) { openTextChannel(ch) },
-                        LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
-                    return@row
-                }
+        if (showChannelEmpty(ctx, channelsList, channelsLoading, channelsError, channels.isEmpty()) { selectedSpaceId?.let(::loadVoiceChannels) }) return
+        groupChannels(categories, channels).forEach { (cat, ch) ->
+            if (cat != null) { channelsList.addView(sectionLabel(if (cat.isPrivate) "${cat.name} · 비공개" else cat.name).apply { setPadding(dp(4), dp(if (channelsList.childCount == 0) 2 else 10), dp(4), dp(6)) }, LinearLayout.LayoutParams(MATCH, WRAP)); return@forEach }
+            if (ch == null) return@forEach
+            if (ch.isText) { channelsList.addView(buildTextChannelRow(ctx, ch) { session?.token?.let { t -> chatPane?.open(t, selectedSpaceId, ch) } }, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) }); return@forEach }
             val active = voiceState.channelId == ch.id && voiceState.phase != VoicePhase.IDLE && voiceState.phase != VoicePhase.ERROR
             val rowRadius = dp(16).toFloat()
             val rowBg = android.graphics.drawable.GradientDrawable().apply {
@@ -693,7 +681,6 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) }
             )
         }
-        }
     }
 
     private fun renderVoiceBar() {
@@ -727,6 +714,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun requestJoinVoice(channel: ChannelItem) {
+        if (!channel.can(ChannelItem.CONNECT)) { statusBannerText.text = "이 음성 채널에 접속할 권한이 없습니다"; return }
         val needed = mutableListOf<String>()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             needed.add(Manifest.permission.RECORD_AUDIO)
@@ -754,7 +742,7 @@ class MainActivity : AppCompatActivity() {
         sessionStore.clear()
         session = null
         spaces = emptyList()
-        channels = emptyList()
+        spacesReqId++; detailReqId++; chatPane?.close(); categories = emptyList(); channels = emptyList(); channelsLoading = false; channelsError = null
         selectedSpaceId = null
         renderAuthMode()
     }

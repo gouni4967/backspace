@@ -1,0 +1,117 @@
+package com.backspace.mobile
+
+import android.content.Context
+import android.graphics.*
+import android.graphics.drawable.*
+import android.view.*
+import android.widget.*
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import com.backspace.mobile.data.*
+import com.backspace.mobile.net.BackspaceApi
+import kotlinx.coroutines.launch
+import java.util.*
+
+private val C_SURF = 0xFF27363A.toInt(); private val C_TEXT = 0xFFF2F4F8.toInt(); private val C_MUTED = 0xFF9AA4B5.toInt()
+private fun Context.dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+private fun Context.box(fill: Int, r: Int, stroke: Int = 0) = GradientDrawable().apply { setColor(fill); cornerRadius = dp(r).toFloat(); if (stroke != 0) setStroke(dp(1), stroke) }
+private fun Context.label(t: String, sp: Float, c: Int, bold: Boolean = false) = TextView(this).apply { text = t; textSize = sp; setTextColor(c); if (bold) setTypeface(null, Typeface.BOLD) }
+private fun Context.actionBtn(l: String, c: Int, fn: () -> Unit) = Button(this).apply { text = l; isAllCaps = false; minWidth = 0; minimumWidth = dp(40); setTextColor(C_TEXT); background = box(c, 10); setPadding(dp(10), dp(8), dp(10), dp(8)); setOnClickListener { fn() } }
+
+internal fun groupChannels(cats: List<CategoryItem>, chs: List<ChannelItem>) = buildList<Pair<CategoryItem?, ChannelItem?>> {
+    val ids = cats.mapTo(mutableSetOf()) { it.id }
+    chs.filter { it.categoryId == null || it.categoryId !in ids }.sortedBy { it.position }.forEach { add(null to it) }
+    cats.sortedBy { it.position }.forEach { c -> chs.filter { it.categoryId == c.id }.sortedBy { it.position }.takeIf { it.isNotEmpty() }?.let { add(c to null); it.forEach { ch -> add(null to ch) } } }
+}
+internal fun showChannelEmpty(ctx: Context, list: LinearLayout, loading: Boolean, err: String?, empty: Boolean, retry: () -> Unit): Boolean {
+    val m = when { loading && empty -> "채널을 불러오는 중입니다..."; err != null && empty -> err; empty -> "표시할 채널이 없습니다"; else -> null } ?: return false
+    list.addView(ctx.label(m, 13f, C_MUTED).apply { setPadding(ctx.dp(6), ctx.dp(14), ctx.dp(6), ctx.dp(6)) })
+    if (err != null) list.addView(ctx.actionBtn("다시 시도", C_SURF, retry), LinearLayout.LayoutParams(-2, -2).apply { topMargin = ctx.dp(8) })
+    return true
+}
+internal fun buildTextChannelRow(ctx: Context, ch: ChannelItem, onOpen: () -> Unit): View {
+    val pillText = if (ch.can(ChannelItem.SEND)) "열기" else "읽기 전용"
+    val badge = ctx.label("#", 17f, 0xFF9BB0BA.toInt(), true).apply { gravity = Gravity.CENTER; background = ctx.box(0xFF212D34.toInt(), 12, 0xFF2F3F48.toInt()); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+    val col = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        addView(ctx.label(ch.name, 15f, 0xFFE5EEF2.toInt()).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) })
+        addView(ctx.label(ch.topic ?: "텍스트 채널", 12f, 0xFF7D939E.toInt()).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ctx.dp(3) })
+    }
+    val pill = ctx.label(pillText, 12f, 0xFFA9BDC7.toInt()).apply { background = ctx.box(0xFF212D34.toInt(), 999, 0xFF2F3F48.toInt()); setPadding(ctx.dp(10), ctx.dp(6), ctx.dp(10), ctx.dp(6)); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+    return LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; minimumHeight = ctx.dp(60); setPadding(ctx.dp(18), ctx.dp(10), ctx.dp(12), ctx.dp(10))
+        background = RippleDrawable(android.content.res.ColorStateList.valueOf(0x2E2DD4BF), ctx.box(0xFF182126.toInt(), 16, 0xFF26333A.toInt()), ctx.box(Color.WHITE, 16))
+        isClickable = true; isFocusable = true; contentDescription = "${ch.name}, 텍스트 채널, $pillText"; setOnClickListener { onOpen() }
+        accessibilityDelegate = object : View.AccessibilityDelegate() { override fun onInitializeAccessibilityNodeInfo(h: View, i: android.view.accessibility.AccessibilityNodeInfo) { super.onInitializeAccessibilityNodeInfo(h, i); i.className = Button::class.java.name } }
+        addView(badge, LinearLayout.LayoutParams(ctx.dp(38), ctx.dp(38))); addView(col, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ctx.dp(12); marginEnd = ctx.dp(10) }); addView(pill, LinearLayout.LayoutParams(-2, -2))
+    }
+}
+
+internal class TextChatPane(private val act: AppCompatActivity, private val listPane: View) : LinearLayout(act) {
+    var spaceId: String? = null; private var token: String? = null; private var ch: ChannelItem? = null
+    private var msgs: List<MessageItem> = emptyList(); private var sending = false; private var loadReq = 0; private var sendReq = 0
+    private val fmt = java.text.SimpleDateFormat("MM/dd HH:mm", Locale.KOREA)
+    private val backCb = object : androidx.activity.OnBackPressedCallback(false) { override fun handleOnBackPressed() { close() } }
+    private val title = act.label("", 17f, C_TEXT, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }; private val topic = act.label("", 12f, C_MUTED).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; visibility = GONE }
+    private val status = act.label("", 12f, C_MUTED).apply { setPadding(0, act.dp(4), 0, act.dp(4)); visibility = GONE }; private val readOnly = act.label("이 채널에서는 메시지를 보낼 수 없습니다", 12f, C_MUTED).apply { gravity = Gravity.CENTER; background = act.box(C_SURF, 10); setPadding(act.dp(12), act.dp(10), act.dp(12), act.dp(10)); visibility = GONE }
+    private val list = LinearLayout(act).apply { orientation = VERTICAL }; private val scroll = ScrollView(act).apply { addView(list, ViewGroup.LayoutParams(-1, -2)) }
+    private val input = EditText(act).apply { setTextColor(C_TEXT); setHintTextColor(C_MUTED); background = act.box(C_SURF, 12); setPadding(act.dp(12), act.dp(10), act.dp(12), act.dp(10)); maxLines = 4 }
+    private val sendBtn = act.actionBtn("전송", 0xFF146F66.toInt()) { send() }; private val composer = LinearLayout(act).apply { orientation = HORIZONTAL; gravity = Gravity.BOTTOM; addView(input, LayoutParams(0, -2, 1f)); addView(sendBtn, LayoutParams(-2, -2).apply { marginStart = act.dp(8) }) }
+    init {
+        orientation = VERTICAL; background = act.box(0xFF192529.toInt(), 22); setPadding(act.dp(14), act.dp(14), act.dp(14), act.dp(6)); visibility = GONE
+        act.onBackPressedDispatcher.addCallback(act, backCb)
+        val top = LinearLayout(act).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            addView(act.actionBtn("←", C_SURF) { close() }.apply { contentDescription = "채널 목록" }, LayoutParams(-2, -2))
+            addView(LinearLayout(act).apply { orientation = VERTICAL; addView(title); addView(topic) }, LayoutParams(0, -2, 1f).apply { marginStart = act.dp(8); marginEnd = act.dp(8) })
+            addView(act.actionBtn("새로고침", C_SURF) { load() }, LayoutParams(-2, -2))
+        }
+        addView(top, LayoutParams(-1, -2).apply { bottomMargin = act.dp(6) }); addView(status, LayoutParams(-1, -2)); addView(scroll, LayoutParams(-1, 0, 1f))
+        addView(composer, LayoutParams(-1, -2).apply { topMargin = act.dp(8); bottomMargin = act.dp(4) }); addView(readOnly, LayoutParams(-1, -2).apply { topMargin = act.dp(8); bottomMargin = act.dp(4) })
+    }
+    fun currentId(): String? = ch?.id
+    fun sync(auth: String, updated: ChannelItem) { token = auth; ch = updated; syncChrome(updated) }
+    fun close() { loadReq++; sendReq++; token = null; spaceId = null; ch = null; msgs = emptyList(); sending = false; input.text.clear(); visibility = GONE; listPane.visibility = VISIBLE; backCb.isEnabled = false }
+    fun open(auth: String, sid: String?, target: ChannelItem) {
+        if (ch?.id != target.id) { input.text.clear(); msgs = emptyList() }
+        token = auth; spaceId = sid; ch = target; sending = false; sendReq++; listPane.visibility = GONE; visibility = VISIBLE; backCb.isEnabled = true; syncChrome(target); load()
+    }
+    private fun syncChrome(c: ChannelItem) {
+        title.text = "# ${c.name}"; topic.text = c.topic.orEmpty(); topic.visibility = if (c.topic.isNullOrBlank()) GONE else VISIBLE; input.hint = "#${c.name}에 메시지 입력"
+        val canSend = c.can(ChannelItem.SEND); composer.visibility = if (canSend) VISIBLE else GONE; readOnly.visibility = if (canSend) GONE else VISIBLE
+        sendBtn.isEnabled = !sending; sendBtn.text = if (sending) "전송 중" else "전송"
+    }
+    private fun load() {
+        val auth = token ?: return; val c = ch ?: return; val req = ++loadReq
+        if (!c.can(ChannelItem.HISTORY)) { setStatus("이전 메시지 기록 조회 권한이 없습니다"); render(); return }
+        setStatus("메시지 불러오는 중..."); render(loading = true)
+        act.lifecycleScope.launch {
+            runCatching { BackspaceApi.getMessages(auth, c.id) }
+                .onSuccess { if (req == loadReq && ch?.id == c.id && token == auth) { msgs = it; setStatus(null); render() } }
+                .onFailure { if (req == loadReq && ch?.id == c.id && token == auth) { val m = it.message ?: "메시지를 불러오지 못했습니다"; setStatus(m); render(error = m) } }
+        }
+    }
+    private fun send() {
+        val auth = token ?: return; val c = ch ?: return; if (!c.can(ChannelItem.SEND) || sending) return
+        val text = input.text.toString().trim(); if (text.isEmpty()) return
+        val req = ++sendReq; sending = true; syncChrome(c); setStatus(null)
+        act.lifecycleScope.launch {
+            runCatching { BackspaceApi.sendMessage(auth, c.id, text) }
+                .onSuccess { s -> if (req == sendReq && ch?.id == c.id && token == auth) { sending = false; input.text.clear(); if (msgs.none { it.id == s.id }) msgs = msgs + s; syncChrome(c); render() } }
+                .onFailure { if (req == sendReq && ch?.id == c.id && token == auth) { sending = false; syncChrome(c); setStatus(it.message ?: "메시지 전송에 실패했습니다") } }
+        }
+    }
+    private fun render(loading: Boolean = false, error: String? = null) {
+        list.removeAllViews(); val c = ch ?: return
+        val empty = when { loading && msgs.isEmpty() -> "메시지를 불러오는 중입니다..."; error != null && msgs.isEmpty() -> error; msgs.isEmpty() -> when { !c.can(ChannelItem.HISTORY) -> "이전 메시지 기록을 볼 권한이 없습니다"; c.can(ChannelItem.SEND) -> "아직 메시지가 없습니다. 첫 대화를 시작해 보세요."; else -> "아직 메시지가 없습니다." }; else -> null }
+        if (empty != null) { list.addView(act.label(empty, 13f, C_MUTED).apply { setPadding(act.dp(6), act.dp(14), act.dp(6), act.dp(6)) }); if (error != null) list.addView(act.actionBtn("다시 시도", C_SURF) { load() }, LayoutParams(-2, -2).apply { topMargin = act.dp(8) }); return }
+        msgs.forEach { m ->
+            val t = if (m.createdAt > 0L) fmt.format(Date(m.createdAt)) else ""
+            val meta = act.label(buildString { append(m.authorName); if (t.isNotEmpty()) append(" · $t"); if (m.edited) append(" · 수정됨") }, 12f, 0xFF7CCAC2.toInt(), true)
+            val txt = buildString { m.content?.let(::append); m.attachmentSummary?.let { if (isNotEmpty()) append("\n"); append("[$it]") }; if (isEmpty()) append("(내용 없음)") }
+            val body = act.label(txt, 14f, if (m.type == "system") C_MUTED else C_TEXT).apply { if (m.type == "system") setTypeface(null, Typeface.ITALIC); setPadding(0, act.dp(4), 0, 0) }
+            list.addView(LinearLayout(act).apply { orientation = VERTICAL; background = act.box(0xFF182126.toInt(), 12); setPadding(act.dp(12), act.dp(9), act.dp(12), act.dp(9)); addView(meta); addView(body) }, LayoutParams(-1, -2).apply { bottomMargin = act.dp(8) })
+        }
+        scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+    }
+    private fun setStatus(m: String?) { status.text = m.orEmpty(); status.visibility = if (m.isNullOrBlank()) GONE else VISIBLE }
+}

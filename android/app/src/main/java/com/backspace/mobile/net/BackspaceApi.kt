@@ -74,41 +74,29 @@ object BackspaceApi {
         }
     }
 
-    suspend fun getChannels(token: String, spaceId: String): List<ChannelItem> = withContext(Dispatchers.IO) {
+    suspend fun getVoiceChannels(token: String, spaceId: String): List<ChannelItem> = withContext(Dispatchers.IO) {
         val url = baseUrl.toHttpUrl().newBuilder()
             .addPathSegment("api")
             .addPathSegment("spaces")
             .addPathSegment(spaceId)
+            .addPathSegment("channels")
             .build()
         val req = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer $token")
             .get()
             .build()
-        val detail = JSONObject(executeForBody(req))
-        val groups = detail.getJSONArray("categories")
-        val categoryNames = (0 until groups.length()).mapNotNull { groups.optJSONObject(it) }
-            .associate { it.getString("id") to it.getString("name") }
-        val arr = detail.getJSONArray("channels")
+        val arr = parseJsonArray(executeForBody(req), "channels")
         buildList {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val type = obj.optString("type")
-                if (type != "voice" && type != "text") continue
+                if (!type.equals("voice", ignoreCase = true)) continue
                 val id = obj.opt("id")?.toString()?.takeIf { it.isNotBlank() } ?: continue
                 val name = obj.optString("name").ifBlank { id }
-                add(ChannelItem(id = id, name = name, type = type, category = categoryNames[obj.optString("categoryId")]))
+                add(ChannelItem(id = id, name = name, type = type))
             }
         }
-    }
-
-    suspend fun getRecentMessages(token: String, channelId: String): List<String> = withContext(Dispatchers.IO) {
-        val url = baseUrl.toHttpUrl().newBuilder().addPathSegments("api/channels")
-            .addPathSegment(channelId).addPathSegment("messages").addQueryParameter("limit", "30").build()
-        val request = Request.Builder().url(url).header("Authorization", "Bearer $token").build()
-        val messages = JSONArray(executeForBody(request))
-        (0 until messages.length()).mapNotNull { messages.optJSONObject(it)?.opt("content") as? String }
-            .filter { it.isNotBlank() }
     }
 
     suspend fun getLiveKitToken(token: String, channelId: String): LiveKitTokenResponse = withContext(Dispatchers.IO) {
@@ -157,4 +145,37 @@ object BackspaceApi {
             ?: obj.optJSONArray("data")
             ?: JSONArray()
     }
+
+    suspend fun getSpaceDetail(token: String, spaceId: String): com.backspace.mobile.data.SpaceDetail = withContext(Dispatchers.IO) {
+        val json = JSONObject(executeForBody(Request.Builder().url(apiUrl("spaces", spaceId).build()).header("Authorization", "Bearer $token").get().build()))
+        val cats = (json.optJSONArray("categories") ?: JSONArray()).let { a -> buildList {
+            for (i in 0 until a.length()) { val o = a.optJSONObject(i) ?: continue; val id = o.optStr("id") ?: continue
+                add(com.backspace.mobile.data.CategoryItem(id, o.optStr("name") ?: id, o.optInt("position", 0), o.optBoolean("isPrivate", false))) }
+        }.sortedBy { it.position } }
+        val chs = (json.optJSONArray("channels") ?: JSONArray()).let { a -> buildList {
+            for (i in 0 until a.length()) { val o = a.optJSONObject(i) ?: continue; val t = o.optString("type")
+                if (!t.equals("text", true) && !t.equals("voice", true)) continue; val id = o.optStr("id") ?: continue
+                add(ChannelItem(id, o.optStr("name") ?: id, t, o.optStr("categoryId"), o.optInt("position", 0), o.optStr("topic"), o.optStr("myPermissions"))) }
+        }.sortedBy { it.position } }
+        com.backspace.mobile.data.SpaceDetail(cats, chs)
+    }
+    suspend fun getMessages(token: String, channelId: String, limit: Int = 50): List<com.backspace.mobile.data.MessageItem> = withContext(Dispatchers.IO) {
+        val url = apiUrl("channels", channelId, "messages").addQueryParameter("limit", limit.toString()).build()
+        val arr = parseJsonArray(executeForBody(Request.Builder().url(url).header("Authorization", "Bearer $token").get().build()), "messages")
+        buildList { for (i in 0 until arr.length()) parseMessage(arr.optJSONObject(i) ?: continue)?.let { add(it) } }
+    }
+    suspend fun sendMessage(token: String, channelId: String, content: String): com.backspace.mobile.data.MessageItem = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("content", content).toString().toRequestBody(jsonMediaType)
+        val req = Request.Builder().url(apiUrl("channels", channelId, "messages").build()).header("Authorization", "Bearer $token").post(body).build()
+        parseMessage(JSONObject(executeForBody(req))) ?: throw IOException("메시지 응답이 올바르지 않습니다")
+    }
+    private fun apiUrl(vararg segs: String) = baseUrl.toHttpUrl().newBuilder().addPathSegment("api").apply { segs.forEach { addPathSegment(it) } }
+    private fun parseMessage(o: JSONObject): com.backspace.mobile.data.MessageItem? {
+        val id = o.optStr("id") ?: return null; val u = o.optJSONObject("user")
+        val author = u?.optStr("displayName") ?: u?.optStr("username") ?: "알 수 없음"
+        val atts = o.optJSONArray("attachments")
+        val att = when { atts == null || atts.length() == 0 -> null; atts.length() == 1 -> atts.optJSONObject(0)?.optStr("originalName")?.let { "첨부: $it" } ?: "첨부 파일 1개"; else -> "첨부 파일 ${atts.length()}개" }
+        return com.backspace.mobile.data.MessageItem(id, author, o.optStr("content"), o.optStr("type") ?: "user", o.optLong("createdAt", 0L), !o.isNull("editedAt") && o.optLong("editedAt", 0L) > 0L, att)
+    }
+    private fun JSONObject.optStr(key: String): String? = if (!has(key) || isNull(key)) null else opt(key)?.toString()?.takeIf { it.isNotBlank() }
 }
