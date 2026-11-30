@@ -388,45 +388,287 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderSpaces() {
+        val ctx = this
         spacesRow.removeAllViews()
         spaceTitle.text = spaces.firstOrNull { it.id == selectedSpaceId }?.name ?: "스페이스"
+        val tealAccent = android.graphics.Color.parseColor("#2DD4BF")
+        val selectedFill = android.graphics.Color.parseColor("#124847")
+        val idleFill = android.graphics.Color.parseColor("#1A2328")
+        val idleStroke = android.graphics.Color.parseColor("#28353C")
+        val selectedText = android.graphics.Color.parseColor("#F0FDFA")
+        val idleText = android.graphics.Color.parseColor("#B6C7CF")
+        val rippleColor = android.graphics.Color.parseColor("#332DD4BF")
         spaces.forEach { space ->
             val selected = space.id == selectedSpaceId
-            val initials = space.name.trim().take(2).uppercase()
-            val btn = styledButton(initials, if (selected) COLOR_ACCENT else COLOR_SURFACE) {
-                selectedSpaceId = space.id
-                renderSpaces()
-                loadVoiceChannels(space.id)
+            val initials = space.name.trim().take(2).uppercase().ifEmpty { "?" }
+            val corner = dp(if (selected) 14 else 18).toFloat()
+            val tileBg = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                cornerRadius = corner
+                setColor(if (selected) selectedFill else idleFill)
+                setStroke(dp(if (selected) 2 else 1), if (selected) tealAccent else idleStroke)
             }
-            btn.setPadding(dp(6), dp(4), dp(6), dp(4))
-            btn.minHeight = dp(48)
-            btn.textSize = 16f
-            btn.maxLines = 1
-            btn.isSelected = selected
-            btn.ellipsize = android.text.TextUtils.TruncateAt.END
-            btn.contentDescription = if (selected) "${space.name}, 선택됨" else space.name
-            spacesRow.addView(btn, LinearLayout.LayoutParams(MATCH, dp(48)).apply { bottomMargin = dp(8) })
+            val tileMask = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                cornerRadius = corner
+                setColor(android.graphics.Color.WHITE)
+            }
+            val indicator = View(ctx).apply {
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                    cornerRadius = dp(2).toFloat()
+                    setColor(if (selected) tealAccent else android.graphics.Color.TRANSPARENT)
+                }
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val tile = android.widget.TextView(ctx).apply {
+                text = initials
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                includeFontPadding = false
+                letterSpacing = 0.04f
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = if (selected) {
+                    android.graphics.Typeface.DEFAULT_BOLD
+                } else {
+                    android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                }
+                setTextColor(if (selected) selectedText else idleText)
+                setPadding(dp(3), 0, dp(3), 0)
+                isDuplicateParentStateEnabled = true
+                background = android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(rippleColor),
+                    tileBg,
+                    tileMask
+                )
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val item = android.widget.FrameLayout(ctx).apply {
+                minimumHeight = dp(52)
+                isClickable = true
+                isFocusable = true
+                isSelected = selected
+                contentDescription = if (selected) "${space.name}, 선택됨" else space.name
+                accessibilityDelegate = object : View.AccessibilityDelegate() {
+                    override fun onInitializeAccessibilityNodeInfo(
+                        host: View,
+                        info: android.view.accessibility.AccessibilityNodeInfo
+                    ) {
+                        super.onInitializeAccessibilityNodeInfo(host, info)
+                        info.className = android.widget.Button::class.java.name
+                    }
+                }
+                setOnClickListener {
+                    selectedSpaceId = space.id
+                    renderSpaces()
+                    loadVoiceChannels(space.id)
+                }
+                addView(
+                    indicator,
+                    android.widget.FrameLayout.LayoutParams(
+                        dp(4),
+                        dp(if (selected) 26 else 8),
+                        Gravity.START or Gravity.CENTER_VERTICAL
+                    )
+                )
+                addView(
+                    tile,
+                    android.widget.FrameLayout.LayoutParams(
+                        MATCH,
+                        dp(48),
+                        Gravity.CENTER_VERTICAL
+                    ).apply {
+                        marginStart = dp(6)
+                        marginEnd = dp(1)
+                    }
+                )
+            }
+            spacesRow.addView(
+                item,
+                LinearLayout.LayoutParams(MATCH, dp(52)).apply { bottomMargin = dp(8) }
+            )
         }
     }
 
     private fun renderChannels() {
+        val ctx = this
         channelsList.removeAllViews()
+        val tealAccent = android.graphics.Color.parseColor("#2DD4BF")
+        val tealIcon = android.graphics.Color.parseColor("#5EEAD4")
+        val activeRowFill = android.graphics.Color.parseColor("#112C2E")
+        val idleRowFill = android.graphics.Color.parseColor("#182126")
+        val idleRowStroke = android.graphics.Color.parseColor("#26333A")
+        val activeBadgeFill = android.graphics.Color.parseColor("#164649")
+        val idleBadgeFill = android.graphics.Color.parseColor("#212D34")
+        val idleBadgeStroke = android.graphics.Color.parseColor("#2F3F48")
+        val activeTitleColor = android.graphics.Color.parseColor("#F0FDFA")
+        val idleTitleColor = android.graphics.Color.parseColor("#E5EEF2")
+        val activeSubColor = android.graphics.Color.parseColor("#7CCAC2")
+        val idleSubColor = android.graphics.Color.parseColor("#7D939E")
+        val activePillText = android.graphics.Color.parseColor("#CCFBF1")
+        val idlePillText = android.graphics.Color.parseColor("#A9BDC7")
+        val idleIconColor = android.graphics.Color.parseColor("#9BB0BA")
+        val rippleColor = android.graphics.Color.parseColor("#2E2DD4BF")
         channels.forEach { ch ->
             val active = voiceState.channelId == ch.id && voiceState.phase != VoicePhase.IDLE && voiceState.phase != VoicePhase.ERROR
-            val label = if (active) "[참여 중] ${ch.name}" else ch.name
-            val row = Button(this).apply {
-                text = label
-                isAllCaps = false
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                setTextColor(COLOR_TEXT)
-                minHeight = dp(52)
-                setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_mic, 0, 0, 0)
-                compoundDrawablePadding = dp(10)
-                background = roundedBg(if (active) COLOR_ACTIVE else COLOR_SURFACE, 14)
-                setPadding(dp(14), dp(12), dp(14), dp(12))
-                setOnClickListener { requestJoinVoice(ch) }
+            val rowRadius = dp(16).toFloat()
+            val rowBg = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                cornerRadius = rowRadius
+                setColor(if (active) activeRowFill else idleRowFill)
+                setStroke(dp(1), if (active) tealAccent else idleRowStroke)
             }
-            channelsList.addView(row, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
+            val rowMask = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                cornerRadius = rowRadius
+                setColor(android.graphics.Color.WHITE)
+            }
+            val indicator = View(ctx).apply {
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                    cornerRadius = dp(2).toFloat()
+                    setColor(if (active) tealAccent else android.graphics.Color.TRANSPARENT)
+                }
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val icon = android.widget.ImageView(ctx).apply {
+                setImageResource(R.drawable.ic_mic)
+                imageTintList = android.content.res.ColorStateList.valueOf(
+                    if (active) tealIcon else idleIconColor
+                )
+                scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val iconBadge = android.widget.FrameLayout(ctx).apply {
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                    cornerRadius = dp(12).toFloat()
+                    setColor(if (active) activeBadgeFill else idleBadgeFill)
+                    setStroke(dp(1), if (active) tealAccent else idleBadgeStroke)
+                }
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                addView(
+                    icon,
+                    android.widget.FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
+                )
+            }
+            val titleView = android.widget.TextView(ctx).apply {
+                text = ch.name
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f)
+                typeface = if (active) {
+                    android.graphics.Typeface.DEFAULT_BOLD
+                } else {
+                    android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+                }
+                setTextColor(if (active) activeTitleColor else idleTitleColor)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                includeFontPadding = false
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val subtitleView = android.widget.TextView(ctx).apply {
+                text = "음성 채널"
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
+                setTextColor(if (active) activeSubColor else idleSubColor)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                includeFontPadding = false
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            val textColumn = android.widget.LinearLayout(ctx).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                addView(titleView, LinearLayout.LayoutParams(MATCH, WRAP))
+                addView(
+                    subtitleView,
+                    LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(3) }
+                )
+            }
+            val statusPill = android.widget.LinearLayout(ctx).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                    cornerRadius = dp(999).toFloat()
+                    setColor(if (active) activeBadgeFill else idleBadgeFill)
+                    setStroke(dp(1), if (active) tealAccent else idleBadgeStroke)
+                }
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                if (active) {
+                    val liveDot = View(ctx).apply {
+                        background = android.graphics.drawable.GradientDrawable().apply {
+                            shape = android.graphics.drawable.GradientDrawable.OVAL
+                            setColor(tealAccent)
+                        }
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }
+                    addView(
+                        liveDot,
+                        LinearLayout.LayoutParams(dp(6), dp(6)).apply { marginEnd = dp(6) }
+                    )
+                }
+                val pillLabel = android.widget.TextView(ctx).apply {
+                    text = if (active) "참여 중" else "입장"
+                    setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
+                    typeface = android.graphics.Typeface.create(
+                        "sans-serif-medium",
+                        android.graphics.Typeface.NORMAL
+                    )
+                    setTextColor(if (active) activePillText else idlePillText)
+                    maxLines = 1
+                    includeFontPadding = false
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }
+                addView(pillLabel, LinearLayout.LayoutParams(WRAP, WRAP))
+            }
+            val row = android.widget.LinearLayout(ctx).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(60)
+                setPadding(dp(6), dp(10), dp(12), dp(10))
+                background = android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(rippleColor),
+                    rowBg,
+                    rowMask
+                )
+                isClickable = true
+                isFocusable = true
+                isSelected = active
+                contentDescription = if (active) {
+                    "${ch.name}, 음성 채널, 참여 중"
+                } else {
+                    "${ch.name}, 음성 채널, 입장"
+                }
+                accessibilityDelegate = object : View.AccessibilityDelegate() {
+                    override fun onInitializeAccessibilityNodeInfo(
+                        host: View,
+                        info: android.view.accessibility.AccessibilityNodeInfo
+                    ) {
+                        super.onInitializeAccessibilityNodeInfo(host, info)
+                        info.className = android.widget.Button::class.java.name
+                    }
+                }
+                setOnClickListener { requestJoinVoice(ch) }
+                addView(
+                    indicator,
+                    LinearLayout.LayoutParams(dp(3), dp(24)).apply { marginEnd = dp(9) }
+                )
+                addView(iconBadge, LinearLayout.LayoutParams(dp(38), dp(38)))
+                addView(
+                    textColumn,
+                    LinearLayout.LayoutParams(0, WRAP, 1f).apply {
+                        marginStart = dp(12)
+                        marginEnd = dp(10)
+                    }
+                )
+                addView(statusPill, LinearLayout.LayoutParams(WRAP, WRAP))
+            }
+            channelsList.addView(
+                row,
+                LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) }
+            )
         }
     }
 
