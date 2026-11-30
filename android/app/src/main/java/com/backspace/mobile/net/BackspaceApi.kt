@@ -177,7 +177,7 @@ object BackspaceApi {
             val friend = friends.optJSONObject(index) ?: return@mapNotNull null
             val username = friend.optStr("username") ?: return@mapNotNull null
             val id = friend.optStr("id") ?: return@mapNotNull null
-            com.backspace.mobile.HomeFriend(friend.optStr("displayName") ?: username, username, friend.optStr("status"), id)
+            com.backspace.mobile.HomeFriend(friend.optStr("displayName") ?: username, username, friend.optStr("status"), id, bio = friend.optStr("bio"))
         }
     }
 

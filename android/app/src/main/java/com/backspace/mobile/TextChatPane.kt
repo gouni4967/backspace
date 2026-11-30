@@ -107,6 +107,14 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                 .onFailure { if (req == sendReq && ch?.id == c.id && token == auth) { sending = false; syncChrome(c); setStatus(it.message ?: "메시지 전송에 실패했습니다") } }
         }
     }
+    private fun systemMessageText(content: String): String {
+        if (!content.trimStart().startsWith("{")) return content
+        val payload = runCatching { org.json.JSONObject(content) }.getOrNull() ?: return content
+        if (payload.optString("event") != "space_invite") return content
+        val spaceName = payload.optJSONObject("snapshot")?.optString("spaceName").orEmpty().trim()
+        return if (spaceName.isBlank()) "스페이스 초대" else "스페이스 초대 · $spaceName"
+    }
+
     private fun render(loading: Boolean = false, error: String? = null) {
         list.removeAllViews(); val c = ch ?: return
         val empty = when { loading && msgs.isEmpty() -> "메시지를 불러오는 중입니다..."; error != null && msgs.isEmpty() -> error; msgs.isEmpty() -> when { !c.can(ChannelItem.HISTORY) -> "이전 메시지 기록을 볼 권한이 없습니다"; c.can(ChannelItem.SEND) -> "아직 메시지가 없습니다. 첫 대화를 시작해 보세요."; else -> "아직 메시지가 없습니다." }; else -> null }
@@ -114,7 +122,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         msgs.forEach { m ->
             val t = if (m.createdAt > 0L) fmt.format(Date(m.createdAt)) else ""
             val meta = act.label(buildString { append(m.authorName); if (t.isNotEmpty()) append(" · $t"); if (m.edited) append(" · 수정됨") }, 12f, 0xFFC4B5FD.toInt(), true)
-            val txt = buildString { m.content?.let(::append); m.attachmentSummary?.let { if (isNotEmpty()) append("\n"); append("[$it]") }; if (isEmpty()) append("(내용 없음)") }
+            val txt = buildString { m.content?.let { append(if (m.type == "system") systemMessageText(it) else it) }; m.attachmentSummary?.let { if (isNotEmpty()) append("\n"); append("[$it]") }; if (isEmpty()) append("(내용 없음)") }
             val body = act.label(txt, 14f, if (m.type == "system") C_MUTED else C_TEXT).apply { if (m.type == "system") setTypeface(null, Typeface.ITALIC); setPadding(0, act.dp(4), 0, 0) }
             list.addView(LinearLayout(act).apply { orientation = VERTICAL; background = act.box(0xFF13131A.toInt(), 12); setPadding(act.dp(12), act.dp(9), act.dp(12), act.dp(9)); addView(meta); addView(body) }, LayoutParams(-1, -2).apply { bottomMargin = act.dp(8) })
         }

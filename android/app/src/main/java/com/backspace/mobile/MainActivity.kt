@@ -251,6 +251,7 @@ class MainActivity : AppCompatActivity() {
         chatPane?.close()
         channelNavigation.visibility = View.GONE
         friendHome.visibility = View.VISIBLE
+        renderSpaces()
         loadFriends()
     }
 
@@ -259,6 +260,7 @@ class MainActivity : AppCompatActivity() {
         dmChat.close()
         friendHome.visibility = View.GONE
         channelNavigation.visibility = View.VISIBLE
+        renderSpaces()
     }
 
     private fun loadFriends() {
@@ -602,7 +604,7 @@ class MainActivity : AppCompatActivity() {
         val idleText = android.graphics.Color.parseColor("#D8D8DE")
         val rippleColor = android.graphics.Color.parseColor("#33C4B5FD")
         spaces.forEach { space ->
-            val selected = space.id == selectedSpaceId
+            val selected = channelNavigation.visibility == View.VISIBLE && space.id == selectedSpaceId
             val initials = space.name.trim().take(2).uppercase().ifEmpty { "?" }
             val corner = dp(15).toFloat()
             val tileBg = android.graphics.drawable.GradientDrawable().apply {

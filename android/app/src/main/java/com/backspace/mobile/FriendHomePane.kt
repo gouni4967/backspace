@@ -21,7 +21,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import java.util.Locale
 
-data class HomeFriend(val name: String, val username: String, val status: String?, val id: String, val unread: Boolean = false)
+data class HomeFriend(val name: String, val username: String, val status: String?, val id: String, val unread: Boolean = false, val bio: String? = null)
 
 class FriendHomePane(
     context: Context, private val onAddFriend: () -> Unit, private val onRefresh: () -> Unit, private val onFriend: (HomeFriend) -> Unit,
@@ -149,14 +149,16 @@ class FriendHomePane(
             orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(64)
             background = roundRect(CARD, BORDER, 16f); setPadding(dp(12), dp(10), dp(12), dp(10)); isFocusable = true
             setOnClickListener { onFriend(friend) }
-            contentDescription = listOf(displayName, handle, "상태: ${meta.label}", if (friend.unread) "읽지 않은 메시지" else "").filter { it.isNotEmpty() }.joinToString(", ")
+            contentDescription = listOf(displayName, friend.bio.orEmpty(), "상태: ${meta.label}", if (friend.unread) "읽지 않은 메시지" else "").filter { it.isNotEmpty() }.joinToString(", ")
             layoutParams = lp(LayoutParams.MATCH_PARENT, bottom = 8)
             addView(avatar, LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) })
             addView(LinearLayout(context).apply {
                 orientation = VERTICAL
                 layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
                 addView(label(displayName, 15f, TEXT_PRIMARY, bold = true, singleLine = true))
-                addView(label(handle, 13f, TEXT_SECONDARY, singleLine = true), lp(LayoutParams.MATCH_PARENT, top = 2))
+                friend.bio?.trim()?.takeIf { it.isNotEmpty() }?.let { bio ->
+                    addView(label(bio, 13f, TEXT_SECONDARY, singleLine = true), lp(LayoutParams.MATCH_PARENT, top = 2))
+                }
             })
             if (friend.unread) addView(View(context).apply {
                 background = oval(TEAL, TEAL, 0)
