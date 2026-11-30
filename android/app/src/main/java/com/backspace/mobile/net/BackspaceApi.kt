@@ -187,6 +187,14 @@ object BackspaceApi {
         executeForBody(request)
     }
 
+    suspend fun createSpaceInvite(token: String, spaceId: String): String = withContext(Dispatchers.IO) {
+        val url = apiUrl("spaces", spaceId, "invite").build()
+        val request = Request.Builder().url(url).header("Authorization", "Bearer $token")
+            .post("".toRequestBody()).build()
+        val code = JSONObject(executeForBody(request)).getString("inviteCode")
+        baseUrl.toHttpUrl().newBuilder().addPathSegment("join").addPathSegment(code).build().toString()
+    }
+
     private fun apiUrl(vararg segs: String) = baseUrl.toHttpUrl().newBuilder().addPathSegment("api").apply { segs.forEach { addPathSegment(it) } }
     private fun parseMessage(o: JSONObject): com.backspace.mobile.data.MessageItem? {
         val id = o.optStr("id") ?: return null; val u = o.optJSONObject("user")

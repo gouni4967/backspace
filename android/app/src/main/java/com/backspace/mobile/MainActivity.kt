@@ -74,6 +74,7 @@ class MainActivity : AppCompatActivity() {
             startVoiceJoin(target)
         } else if (!micGranted) {
             statusBannerText.text = "음성 채널 참가를 위해 마이크 권한이 필요합니다"
+            android.widget.Toast.makeText(this, statusBannerText.text, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -300,7 +301,32 @@ class MainActivity : AppCompatActivity() {
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
-        val channelsHeader = sectionLabel("음성 채널")
+        val search = EditText(this).apply {
+            hint = "채널 검색"
+            isSingleLine = true
+            setTextColor(COLOR_TEXT)
+            setHintTextColor(COLOR_MUTED)
+            textSize = 14f
+            minHeight = dp(48)
+            setPadding(dp(12), 0, dp(12), 0)
+            background = roundedBg(COLOR_SURFACE, 12)
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                    channelSearch = s?.toString()?.trim().orEmpty()
+                    renderChannels()
+                }
+                override fun afterTextChanged(s: android.text.Editable?) = Unit
+            })
+        }
+        val spaceActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(search, LinearLayout.LayoutParams(0, WRAP, 1f))
+            addView(styledButton("초대", COLOR_ACCENT, ::shareSpaceInvite), LinearLayout.LayoutParams(WRAP, WRAP).apply {
+                marginStart = dp(8)
+            })
+        }
         val channelsScroll = ScrollView(this)
         channelsList = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -358,10 +384,10 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(14), dp(14), dp(14), dp(6))
             addView(spaceTitle, LinearLayout.LayoutParams(MATCH, WRAP))
             addView(statusBannerText, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) })
-            addView(channelsHeader, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
+            addView(spaceActions, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
             addView(channelsScroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
         }
-        channelsHeader.text = "채널"; val chat = TextChatPane(this, channelPane).also { chatPane = it }
+        val chat = TextChatPane(this, channelPane).also { chatPane = it }
         body.addView(rail, LinearLayout.LayoutParams(dp(64), MATCH).apply { marginEnd = dp(10) })
         val pane = android.widget.FrameLayout(this)
         channelNavigation = LinearLayout(this).apply {
@@ -390,6 +416,7 @@ class MainActivity : AppCompatActivity() {
                 VoiceStateStore.state.collect { state ->
                     voiceState = state
                     renderVoiceBar()
+                    updateRoomSheet()
                     renderChannels()
                 }
             }
@@ -587,188 +614,105 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var channelSearch = ""
+    private var roomSheet: VoiceRoomSheet? = null
+    private var sheetChannel: ChannelItem? = null
+    private var joinMuted = false
+
+    private fun openRoomSheet(channel: ChannelItem) {
+        roomSheet?.dismiss()
+        sheetChannel = channel
+        joinMuted = false
+        roomSheet = VoiceRoomSheet(this, channel.name,
+            onJoin = { requestJoinVoice(channel) },
+            onLeave = { VoiceSessionService.leave(this) },
+            onMute = {
+                if (voiceState.channelId == channel.id && voiceState.phase == VoicePhase.CONNECTED) {
+                    VoiceSessionService.toggleMute(this)
+                } else {
+                    joinMuted = !joinMuted
+                    updateRoomSheet()
+                }
+            },
+            onChat = {
+                roomSheet?.dismiss()
+                session?.token?.let { chatPane?.open(it, selectedSpaceId, channel) }
+            },
+        ).also { it.show() }
+        updateRoomSheet()
+    }
+
+    private fun updateRoomSheet() {
+        val channel = sheetChannel ?: return
+        val state = voiceState
+        val sameRoom = state.channelId == channel.id
+        val joining = sameRoom && (state.phase == VoicePhase.CONNECTING || state.phase == VoicePhase.RECONNECTING)
+        roomSheet?.render(
+            joined = sameRoom && state.phase == VoicePhase.CONNECTED,
+            connecting = joining,
+            muted = if (sameRoom) state.muted else joinMuted,
+            participants = if (sameRoom) state.participants else emptyList(),
+            canJoin = channel.can(ChannelItem.CONNECT),
+            error = state.message.takeIf { sameRoom && state.phase == VoicePhase.ERROR },
+        )
+    }
+
+    private fun shareSpaceInvite() {
+        val current = session ?: return
+        val spaceId = selectedSpaceId ?: return
+        lifecycleScope.launch {
+            val result = runCatching { BackspaceApi.createSpaceInvite(current.token, spaceId) }
+            if (session?.token != current.token || selectedSpaceId != spaceId) return@launch
+            result.onSuccess { url ->
+                val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(android.content.Intent.EXTRA_TEXT, url)
+                }
+                startActivity(android.content.Intent.createChooser(share, "스페이스 초대"))
+            }.onFailure {
+                android.widget.Toast.makeText(this@MainActivity, "초대 링크를 만들 수 없습니다. 초대 권한을 확인하세요.", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private fun renderChannels() {
-        val ctx = this
         channelsList.removeAllViews()
-        val tealAccent = android.graphics.Color.parseColor("#2DD4BF")
-        val tealIcon = android.graphics.Color.parseColor("#5EEAD4")
-        val activeRowFill = android.graphics.Color.parseColor("#112C2E")
-        val idleRowFill = android.graphics.Color.parseColor("#182126")
-        val idleRowStroke = android.graphics.Color.parseColor("#26333A")
-        val activeBadgeFill = android.graphics.Color.parseColor("#164649")
-        val idleBadgeFill = android.graphics.Color.parseColor("#212D34")
-        val idleBadgeStroke = android.graphics.Color.parseColor("#2F3F48")
-        val activeTitleColor = android.graphics.Color.parseColor("#F0FDFA")
-        val idleTitleColor = android.graphics.Color.parseColor("#E5EEF2")
-        val activeSubColor = android.graphics.Color.parseColor("#7CCAC2")
-        val idleSubColor = android.graphics.Color.parseColor("#7D939E")
-        val activePillText = android.graphics.Color.parseColor("#CCFBF1")
-        val idlePillText = android.graphics.Color.parseColor("#A9BDC7")
-        val idleIconColor = android.graphics.Color.parseColor("#9BB0BA")
-        val rippleColor = android.graphics.Color.parseColor("#2E2DD4BF")
-        if (showChannelEmpty(ctx, channelsList, channelsLoading, channelsError, channels.isEmpty()) { selectedSpaceId?.let(::loadVoiceChannels) }) return
-        groupChannels(categories, channels).forEach { (cat, ch) ->
-            if (cat != null) { channelsList.addView(sectionLabel(if (cat.isPrivate) "${cat.name} · 비공개" else cat.name).apply { setPadding(dp(4), dp(if (channelsList.childCount == 0) 2 else 10), dp(4), dp(6)) }, LinearLayout.LayoutParams(MATCH, WRAP)); return@forEach }
-            if (ch == null) return@forEach
-            if (ch.isText) { channelsList.addView(buildTextChannelRow(ctx, ch) { session?.token?.let { t -> chatPane?.open(t, selectedSpaceId, ch) } }, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) }); return@forEach }
-            val active = voiceState.channelId == ch.id && voiceState.phase != VoicePhase.IDLE && voiceState.phase != VoicePhase.ERROR
-            val rowRadius = dp(16).toFloat()
-            val rowBg = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
-                cornerRadius = rowRadius
-                setColor(if (active) activeRowFill else idleRowFill)
-                setStroke(dp(1), if (active) tealAccent else idleRowStroke)
+        val visible = channels.filter { it.name.contains(channelSearch, ignoreCase = true) }
+        if (showChannelEmpty(this, channelsList, channelsLoading, channelsError, channels.isEmpty()) {
+                selectedSpaceId?.let(::loadVoiceChannels)
+            }) return
+        if (visible.isEmpty()) {
+            channelsList.addView(sectionLabel("검색 결과가 없습니다"))
+            return
+        }
+        groupChannels(categories, visible).forEach { (category, channel) ->
+            if (category != null) {
+                channelsList.addView(sectionLabel(category.name).apply { setPadding(dp(4), dp(14), 0, dp(6)) })
+                return@forEach
             }
-            val rowMask = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
-                cornerRadius = rowRadius
-                setColor(android.graphics.Color.WHITE)
-            }
-            val indicator = View(ctx).apply {
-                background = android.graphics.drawable.GradientDrawable().apply {
-                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
-                    cornerRadius = dp(2).toFloat()
-                    setColor(if (active) tealAccent else android.graphics.Color.TRANSPARENT)
-                }
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            val icon = android.widget.ImageView(ctx).apply {
-                setImageResource(R.drawable.ic_mic)
-                imageTintList = android.content.res.ColorStateList.valueOf(
-                    if (active) tealIcon else idleIconColor
-                )
-                scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            val iconBadge = android.widget.FrameLayout(ctx).apply {
-                background = android.graphics.drawable.GradientDrawable().apply {
-                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
-                    cornerRadius = dp(12).toFloat()
-                    setColor(if (active) activeBadgeFill else idleBadgeFill)
-                    setStroke(dp(1), if (active) tealAccent else idleBadgeStroke)
-                }
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                addView(
-                    icon,
-                    android.widget.FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER)
-                )
-            }
-            val titleView = android.widget.TextView(ctx).apply {
-                text = ch.name
-                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 15f)
-                typeface = if (active) {
-                    android.graphics.Typeface.DEFAULT_BOLD
-                } else {
-                    android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
-                }
-                setTextColor(if (active) activeTitleColor else idleTitleColor)
+            val item = channel ?: return@forEach
+            val active = voiceState.channelId == item.id &&
+                voiceState.phase != VoicePhase.IDLE && voiceState.phase != VoicePhase.ERROR
+            val row = styledButton(if (item.isText) "#  ${item.name}" else item.name,
+                if (active) COLOR_ACTIVE else COLOR_CARD) {
+                if (item.isText) session?.token?.let { chatPane?.open(it, selectedSpaceId, item) }
+                else openRoomSheet(item)
+            }.apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                minHeight = dp(48)
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
-                includeFontPadding = false
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            val subtitleView = android.widget.TextView(ctx).apply {
-                text = "음성 채널"
-                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
-                setTextColor(if (active) activeSubColor else idleSubColor)
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                includeFontPadding = false
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }
-            val textColumn = android.widget.LinearLayout(ctx).apply {
-                orientation = android.widget.LinearLayout.VERTICAL
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                addView(titleView, LinearLayout.LayoutParams(MATCH, WRAP))
-                addView(
-                    subtitleView,
-                    LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(3) }
-                )
-            }
-            val statusPill = android.widget.LinearLayout(ctx).apply {
-                orientation = android.widget.LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(6), dp(10), dp(6))
-                background = android.graphics.drawable.GradientDrawable().apply {
-                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
-                    cornerRadius = dp(999).toFloat()
-                    setColor(if (active) activeBadgeFill else idleBadgeFill)
-                    setStroke(dp(1), if (active) tealAccent else idleBadgeStroke)
+                if (!item.isText) {
+                    setCompoundDrawablesWithIntrinsicBounds(R.drawable.ic_mic, 0, 0, 0)
+                    compoundDrawablePadding = dp(10)
                 }
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                if (active) {
-                    val liveDot = View(ctx).apply {
-                        background = android.graphics.drawable.GradientDrawable().apply {
-                            shape = android.graphics.drawable.GradientDrawable.OVAL
-                            setColor(tealAccent)
-                        }
-                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                    }
-                    addView(
-                        liveDot,
-                        LinearLayout.LayoutParams(dp(6), dp(6)).apply { marginEnd = dp(6) }
-                    )
+                contentDescription = when {
+                    item.isText -> "${item.name}, 텍스트 채널"
+                    active -> "${item.name}, 음성 채널, 참여 중"
+                    else -> "${item.name}, 음성 채널"
                 }
-                val pillLabel = android.widget.TextView(ctx).apply {
-                    text = if (active) "참여 중" else "입장"
-                    setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
-                    typeface = android.graphics.Typeface.create(
-                        "sans-serif-medium",
-                        android.graphics.Typeface.NORMAL
-                    )
-                    setTextColor(if (active) activePillText else idlePillText)
-                    maxLines = 1
-                    includeFontPadding = false
-                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                }
-                addView(pillLabel, LinearLayout.LayoutParams(WRAP, WRAP))
             }
-            val row = android.widget.LinearLayout(ctx).apply {
-                orientation = android.widget.LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = dp(60)
-                setPadding(dp(6), dp(10), dp(12), dp(10))
-                background = android.graphics.drawable.RippleDrawable(
-                    android.content.res.ColorStateList.valueOf(rippleColor),
-                    rowBg,
-                    rowMask
-                )
-                isClickable = true
-                isFocusable = true
-                isSelected = active
-                contentDescription = if (active) {
-                    "${ch.name}, 음성 채널, 참여 중"
-                } else {
-                    "${ch.name}, 음성 채널, 입장"
-                }
-                accessibilityDelegate = object : View.AccessibilityDelegate() {
-                    override fun onInitializeAccessibilityNodeInfo(
-                        host: View,
-                        info: android.view.accessibility.AccessibilityNodeInfo
-                    ) {
-                        super.onInitializeAccessibilityNodeInfo(host, info)
-                        info.className = android.widget.Button::class.java.name
-                    }
-                }
-                setOnClickListener { requestJoinVoice(ch) }
-                addView(
-                    indicator,
-                    LinearLayout.LayoutParams(dp(3), dp(24)).apply { marginEnd = dp(9) }
-                )
-                addView(iconBadge, LinearLayout.LayoutParams(dp(38), dp(38)))
-                addView(
-                    textColumn,
-                    LinearLayout.LayoutParams(0, WRAP, 1f).apply {
-                        marginStart = dp(12)
-                        marginEnd = dp(10)
-                    }
-                )
-                addView(statusPill, LinearLayout.LayoutParams(WRAP, WRAP))
-            }
-            channelsList.addView(
-                row,
-                LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) }
-            )
+            channelsList.addView(row, LinearLayout.LayoutParams(MATCH, WRAP))
         }
     }
 
@@ -823,7 +767,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun startVoiceJoin(channel: ChannelItem) {
         val current = session ?: return
-        VoiceSessionService.join(this, current.token, channel.id, channel.name)
+        VoiceSessionService.join(this, current.token, channel.id, channel.name, joinMuted || !channel.can(21))
     }
 
     private fun logout() {

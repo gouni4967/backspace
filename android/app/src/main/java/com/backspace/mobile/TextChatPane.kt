@@ -76,7 +76,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         token = auth; spaceId = sid; ch = target; sending = false; sendReq++; listPane.visibility = GONE; visibility = VISIBLE; backCb.isEnabled = true; syncChrome(target); load()
     }
     private fun syncChrome(c: ChannelItem) {
-        title.text = "# ${c.name}"; topic.text = c.topic.orEmpty(); topic.visibility = if (c.topic.isNullOrBlank()) GONE else VISIBLE; input.hint = "#${c.name}에 메시지 입력"
+        title.text = if (c.isText) "# ${c.name}" else "${c.name} · 채팅"; topic.text = c.topic.orEmpty(); topic.visibility = if (c.topic.isNullOrBlank()) GONE else VISIBLE; input.hint = "${c.name}에 메시지 입력"
         val canSend = c.can(ChannelItem.SEND); composer.visibility = if (canSend) VISIBLE else GONE; readOnly.visibility = if (canSend) GONE else VISIBLE
         sendBtn.isEnabled = !sending; sendBtn.text = if (sending) "전송 중" else "전송"
     }

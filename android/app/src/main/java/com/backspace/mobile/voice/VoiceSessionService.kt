@@ -64,7 +64,7 @@ class VoiceSessionService : Service() {
                 startMicForeground(channelName, "연결 중...")
                 sessionJob?.cancel()
                 sessionJob = serviceScope.launch {
-                    joinChannel(token, channelId, channelName)
+                    joinChannel(token, channelId, channelName, intent.getBooleanExtra(EXTRA_START_MUTED, false))
                 }
             }
 
@@ -92,18 +92,18 @@ class VoiceSessionService : Service() {
         super.onDestroy()
     }
 
-    private suspend fun joinChannel(token: String, channelId: String, channelName: String) {
+    private suspend fun joinChannel(token: String, channelId: String, channelName: String, startMuted: Boolean) {
         teardownSession(sendLeave = true)
         activeChannelId = channelId
         activeChannelName = channelName
-        muted = false
+        muted = startMuted
 
         VoiceStateStore.update {
             VoiceUiState(
                 phase = VoicePhase.CONNECTING,
                 channelId = channelId,
                 channelName = channelName,
-                muted = false,
+                muted = startMuted,
                 wsReady = false,
                 message = "음성 채널에 연결하는 중...",
             )
@@ -122,13 +122,13 @@ class VoiceSessionService : Service() {
             }
 
             lkRoom.connect(lk.url, lk.token)
-            lkRoom.localParticipant.setMicrophoneEnabled(true)
+            lkRoom.localParticipant.setMicrophoneEnabled(!startMuted)
             refreshParticipants(lkRoom)
 
             VoiceStateStore.update {
                 it.copy(
                     phase = VoicePhase.CONNECTED,
-                    muted = false,
+                    muted = startMuted,
                     message = null,
                 )
             }
@@ -390,13 +390,15 @@ class VoiceSessionService : Service() {
         const val EXTRA_TOKEN = "token"
         const val EXTRA_CHANNEL_ID = "channel_id"
         const val EXTRA_CHANNEL_NAME = "channel_name"
+        const val EXTRA_START_MUTED = "start_muted"
 
-        fun join(context: Context, token: String, channelId: String, channelName: String) {
+        fun join(context: Context, token: String, channelId: String, channelName: String, startMuted: Boolean = false) {
             val intent = Intent(context, VoiceSessionService::class.java).apply {
                 action = ACTION_JOIN
                 putExtra(EXTRA_TOKEN, token)
                 putExtra(EXTRA_CHANNEL_ID, channelId)
                 putExtra(EXTRA_CHANNEL_NAME, channelName)
+                putExtra(EXTRA_START_MUTED, startMuted)
             }
             ContextCompat.startForegroundService(context, intent)
         }
