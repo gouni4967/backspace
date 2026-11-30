@@ -232,7 +232,7 @@ class MainActivity : AppCompatActivity() {
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
-        val channelsHeader = sectionLabel("음성 채널")
+        val channelsHeader = sectionLabel("채널")
         val channelsScroll = ScrollView(this)
         channelsList = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -358,7 +358,7 @@ class MainActivity : AppCompatActivity() {
                     renderSpaces()
                     val spaceId = selectedSpaceId
                     if (spaceId != null) {
-                        loadVoiceChannels(spaceId)
+                        loadChannels(spaceId)
                     } else {
                         channels = emptyList()
                         renderChannels()
@@ -371,15 +371,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun loadVoiceChannels(spaceId: String) {
+    private fun loadChannels(spaceId: String) {
         val current = session ?: return
-        statusBannerText.text = "음성 채널 불러오는 중..."
+        statusBannerText.text = "채널 불러오는 중..."
         lifecycleScope.launch {
-            runCatching { BackspaceApi.getVoiceChannels(current.token, spaceId) }
+            runCatching { BackspaceApi.getChannels(current.token, spaceId) }
                 .onSuccess { list ->
+                    if (session !== current || selectedSpaceId != spaceId) return@onSuccess
                     channels = list
                     renderChannels()
-                    statusBannerText.text = if (list.isEmpty()) "음성 채널이 없습니다" else "음성 채널 ${list.size}개"
+                    statusBannerText.text = if (list.isEmpty()) "채널이 없습니다" else "채널 ${list.size}개"
                 }
                 .onFailure { err ->
                     statusBannerText.text = err.message ?: "채널 목록 조회 실패"
@@ -462,7 +463,7 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     selectedSpaceId = space.id
                     renderSpaces()
-                    loadVoiceChannels(space.id)
+                    loadChannels(space.id)
                 }
                 addView(
                     indicator,
@@ -491,6 +492,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun openTextChannel(channel: ChannelItem) {
+        val current = session ?: return
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle(channel.name).setMessage("메시지 불러오는 중...")
+            .setPositiveButton("닫기", null).show()
+        lifecycleScope.launch {
+            val result = runCatching { BackspaceApi.getRecentMessages(current.token, channel.id) }
+            if (!dialog.isShowing || session !== current) return@launch
+            dialog.setMessage(result.fold(
+                onSuccess = { it.joinToString("\n\n").ifBlank { "표시할 텍스트 메시지가 없습니다" } },
+                onFailure = { it.message ?: "메시지를 불러오지 못했습니다" },
+            ))
+        }
+    }
+
     private fun renderChannels() {
         val ctx = this
         channelsList.removeAllViews()
@@ -510,7 +526,14 @@ class MainActivity : AppCompatActivity() {
         val idlePillText = android.graphics.Color.parseColor("#A9BDC7")
         val idleIconColor = android.graphics.Color.parseColor("#9BB0BA")
         val rippleColor = android.graphics.Color.parseColor("#2E2DD4BF")
-        channels.forEach { ch ->
+        channels.groupBy { it.category }.forEach { (category, rows) ->
+            if (category != null) channelsList.addView(sectionLabel(category))
+            rows.forEach row@{ ch ->
+                if (ch.type == "text") {
+                    channelsList.addView(styledButton("#  ${ch.name}", COLOR_SURFACE) { openTextChannel(ch) },
+                        LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
+                    return@row
+                }
             val active = voiceState.channelId == ch.id && voiceState.phase != VoicePhase.IDLE && voiceState.phase != VoicePhase.ERROR
             val rowRadius = dp(16).toFloat()
             val rowBg = android.graphics.drawable.GradientDrawable().apply {
@@ -669,6 +692,7 @@ class MainActivity : AppCompatActivity() {
                 row,
                 LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) }
             )
+        }
         }
     }
 

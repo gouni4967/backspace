@@ -74,29 +74,41 @@ object BackspaceApi {
         }
     }
 
-    suspend fun getVoiceChannels(token: String, spaceId: String): List<ChannelItem> = withContext(Dispatchers.IO) {
+    suspend fun getChannels(token: String, spaceId: String): List<ChannelItem> = withContext(Dispatchers.IO) {
         val url = baseUrl.toHttpUrl().newBuilder()
             .addPathSegment("api")
             .addPathSegment("spaces")
             .addPathSegment(spaceId)
-            .addPathSegment("channels")
             .build()
         val req = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer $token")
             .get()
             .build()
-        val arr = parseJsonArray(executeForBody(req), "channels")
+        val detail = JSONObject(executeForBody(req))
+        val groups = detail.getJSONArray("categories")
+        val categoryNames = (0 until groups.length()).mapNotNull { groups.optJSONObject(it) }
+            .associate { it.getString("id") to it.getString("name") }
+        val arr = detail.getJSONArray("channels")
         buildList {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val type = obj.optString("type")
-                if (!type.equals("voice", ignoreCase = true)) continue
+                if (type != "voice" && type != "text") continue
                 val id = obj.opt("id")?.toString()?.takeIf { it.isNotBlank() } ?: continue
                 val name = obj.optString("name").ifBlank { id }
-                add(ChannelItem(id = id, name = name, type = type))
+                add(ChannelItem(id = id, name = name, type = type, category = categoryNames[obj.optString("categoryId")]))
             }
         }
+    }
+
+    suspend fun getRecentMessages(token: String, channelId: String): List<String> = withContext(Dispatchers.IO) {
+        val url = baseUrl.toHttpUrl().newBuilder().addPathSegments("api/channels")
+            .addPathSegment(channelId).addPathSegment("messages").addQueryParameter("limit", "30").build()
+        val request = Request.Builder().url(url).header("Authorization", "Bearer $token").build()
+        val messages = JSONArray(executeForBody(request))
+        (0 until messages.length()).mapNotNull { messages.optJSONObject(it)?.opt("content") as? String }
+            .filter { it.isNotBlank() }
     }
 
     suspend fun getLiveKitToken(token: String, channelId: String): LiveKitTokenResponse = withContext(Dispatchers.IO) {

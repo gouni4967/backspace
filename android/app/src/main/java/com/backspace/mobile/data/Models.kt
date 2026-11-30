@@ -15,6 +15,7 @@ data class ChannelItem(
     val id: String,
     val name: String,
     val type: String,
+    val category: String? = null,
 )
 
 data class LiveKitTokenResponse(
