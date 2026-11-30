@@ -21,10 +21,10 @@ import android.widget.ScrollView
 import android.widget.TextView
 import java.util.Locale
 
-data class HomeFriend(val name: String, val username: String, val status: String?)
+data class HomeFriend(val name: String, val username: String, val status: String?, val id: String, val unread: Boolean = false)
 
 class FriendHomePane(
-    context: Context, private val onAddFriend: () -> Unit, private val onRefresh: () -> Unit,
+    context: Context, private val onAddFriend: () -> Unit, private val onRefresh: () -> Unit, private val onFriend: (HomeFriend) -> Unit,
 ) : LinearLayout(context) {
     private data class StatusMeta(val key: String, val label: String, val dot: Int, val bg: Int, val fg: Int)
     private var allFriends: List<HomeFriend> = emptyList()
@@ -128,7 +128,7 @@ class FriendHomePane(
             if (!isLoading && currentError == null) listContainer.addView(buildEmptyCard(q))
             return
         }
-        filtered.forEach { listContainer.addView(buildFriendRow(it)) }
+        filtered.sortedByDescending { it.unread }.forEach { listContainer.addView(buildFriendRow(it)) }
     }
 
     private fun buildFriendRow(friend: HomeFriend): View {
@@ -148,7 +148,8 @@ class FriendHomePane(
         return LinearLayout(context).apply {
             orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(64)
             background = roundRect(CARD, BORDER, 16f); setPadding(dp(12), dp(10), dp(12), dp(10)); isFocusable = true
-            contentDescription = listOf(displayName, handle, "상태: ${meta.label}").filter { it.isNotEmpty() }.joinToString(", ")
+            setOnClickListener { onFriend(friend) }
+            contentDescription = listOf(displayName, handle, "상태: ${meta.label}", if (friend.unread) "읽지 않은 메시지" else "").filter { it.isNotEmpty() }.joinToString(", ")
             layoutParams = lp(LayoutParams.MATCH_PARENT, bottom = 8)
             addView(avatar, LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) })
             addView(LinearLayout(context).apply {
@@ -157,6 +158,10 @@ class FriendHomePane(
                 addView(label(displayName, 15f, TEXT_PRIMARY, bold = true, singleLine = true))
                 addView(label(handle, 13f, TEXT_SECONDARY, singleLine = true), lp(LayoutParams.MATCH_PARENT, top = 2))
             })
+            if (friend.unread) addView(View(context).apply {
+                background = oval(TEAL, TEAL, 0)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) })
             addView(label(meta.label, 11f, meta.fg, bold = true, singleLine = true).apply {
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 background = roundRect(meta.bg, null, 999f); setPadding(dp(8), dp(4), dp(8), dp(4))

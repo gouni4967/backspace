@@ -159,14 +159,14 @@ object BackspaceApi {
         }.sortedBy { it.position } }
         com.backspace.mobile.data.SpaceDetail(cats, chs)
     }
-    suspend fun getMessages(token: String, channelId: String, limit: Int = 50): List<com.backspace.mobile.data.MessageItem> = withContext(Dispatchers.IO) {
-        val url = apiUrl("channels", channelId, "messages").addQueryParameter("limit", limit.toString()).build()
+    suspend fun getMessages(token: String, channelId: String, limit: Int = 50, dm: Boolean = false): List<com.backspace.mobile.data.MessageItem> = withContext(Dispatchers.IO) {
+        val url = apiUrl(if (dm) "dm" else "channels", channelId, "messages").addQueryParameter("limit", limit.toString()).build()
         val arr = parseJsonArray(executeForBody(Request.Builder().url(url).header("Authorization", "Bearer $token").get().build()), "messages")
         buildList { for (i in 0 until arr.length()) parseMessage(arr.optJSONObject(i) ?: continue)?.let { add(it) } }
     }
-    suspend fun sendMessage(token: String, channelId: String, content: String): com.backspace.mobile.data.MessageItem = withContext(Dispatchers.IO) {
+    suspend fun sendMessage(token: String, channelId: String, content: String, dm: Boolean = false): com.backspace.mobile.data.MessageItem = withContext(Dispatchers.IO) {
         val body = JSONObject().put("content", content).toString().toRequestBody(jsonMediaType)
-        val req = Request.Builder().url(apiUrl("channels", channelId, "messages").build()).header("Authorization", "Bearer $token").post(body).build()
+        val req = Request.Builder().url(apiUrl(if (dm) "dm" else "channels", channelId, "messages").build()).header("Authorization", "Bearer $token").post(body).build()
         parseMessage(JSONObject(executeForBody(req))) ?: throw IOException("메시지 응답이 올바르지 않습니다")
     }
     suspend fun getHomeFriends(token: String): List<com.backspace.mobile.HomeFriend> = withContext(Dispatchers.IO) {
@@ -176,7 +176,8 @@ object BackspaceApi {
         (0 until friends.length()).mapNotNull { index ->
             val friend = friends.optJSONObject(index) ?: return@mapNotNull null
             val username = friend.optStr("username") ?: return@mapNotNull null
-            com.backspace.mobile.HomeFriend(friend.optStr("displayName") ?: username, username, friend.optStr("status"))
+            val id = friend.optStr("id") ?: return@mapNotNull null
+            com.backspace.mobile.HomeFriend(friend.optStr("displayName") ?: username, username, friend.optStr("status"), id)
         }
     }
 
@@ -193,6 +194,12 @@ object BackspaceApi {
             .post("".toRequestBody()).build()
         val code = JSONObject(executeForBody(request)).getString("inviteCode")
         baseUrl.toHttpUrl().newBuilder().addPathSegment("join").addPathSegment(code).build().toString()
+    }
+
+    suspend fun openFriendDm(token: String, friendId: String): String = withContext(Dispatchers.IO) {
+        val payload = JSONObject().put("userId", friendId).toString().toRequestBody(jsonMediaType)
+        val request = Request.Builder().url(apiUrl("dm").build()).header("Authorization", "Bearer $token").post(payload).build()
+        JSONObject(executeForBody(request)).getString("id")
     }
 
     private fun apiUrl(vararg segs: String) = baseUrl.toHttpUrl().newBuilder().addPathSegment("api").apply { segs.forEach { addPathSegment(it) } }

@@ -181,8 +181,73 @@ class MainActivity : AppCompatActivity() {
     private lateinit var friendHome: FriendHomePane
     private lateinit var channelNavigation: LinearLayout
     private var friendsRequest = 0
+    private var dmRequest = 0
+    private var friends = emptyList<HomeFriend>()
+    private var friendsLoading = false
+    private var friendsError: String? = null
+    private var dmEntries = emptyList<DmUnreadEntry>()
+    private lateinit var homeUnreadDot: View
+    private lateinit var dmChat: TextChatPane
+    private var dmRetry: kotlinx.coroutines.Job? = null
+    private val dmConnection: DmUnreadConnection by lazy {
+        DmUnreadConnection(BuildConfig.BASE_URL, BackspaceApi.httpClient,
+            onState = { entries -> runOnUiThread {
+                if (session != null && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    dmEntries = entries
+                    refreshHomeBadges()
+                }
+            } },
+            onMessage = { id -> runOnUiThread { dmChat.refreshDm(id) } },
+            onRetry = { runOnUiThread {
+                if (session != null && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && dmRetry?.isActive != true) {
+                    dmRetry = lifecycleScope.launch {
+                        kotlinx.coroutines.delay(1500)
+                        restartDmConnection()
+                    }
+                }
+            } },
+        )
+    }
+
+    private fun restartDmConnection() { session?.token?.let(dmConnection::start) }
+
+    override fun onStart() {
+        super.onStart()
+        session?.token?.let(dmConnection::start)
+    }
+
+    override fun onStop() {
+        dmRetry?.cancel()
+        dmConnection.stop()
+        super.onStop()
+    }
+
+    private fun refreshHomeBadges() {
+        val unreadPeers = dmEntries.filter { !it.isGroup && it.unreadCount > 0 }.flatMap { it.peerIds }.toSet()
+        friendHome.render(friends.map { it.copy(unread = it.id in unreadPeers) }, friendsLoading, friendsError)
+        homeUnreadDot.visibility = if (friends.any { it.id in unreadPeers }) View.VISIBLE else View.GONE
+    }
+
+    private fun openFriendDm(friend: HomeFriend) {
+        val current = session ?: return
+        val request = ++dmRequest
+        lifecycleScope.launch {
+            val result = runCatching { BackspaceApi.openFriendDm(current.token, friend.id) }
+            if (request != dmRequest || session?.token != current.token || friendHome.visibility != View.VISIBLE) return@launch
+            result.onSuccess { id ->
+                dmChat.open(current.token, null,
+                    ChannelItem(id = id, name = friend.name, type = "dm", myPermissions = "1"),
+                    onRead = { channelId, messageId -> dmConnection.ack(channelId, messageId) },
+                )
+            }.onFailure {
+                android.widget.Toast.makeText(this@MainActivity, it.message ?: "대화를 열지 못했습니다", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     private fun showFriendHome() {
+        dmRequest++
+        dmChat.close()
         chatPane?.close()
         channelNavigation.visibility = View.GONE
         friendHome.visibility = View.VISIBLE
@@ -190,6 +255,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showChannelNavigation() {
+        dmRequest++
+        dmChat.close()
         friendHome.visibility = View.GONE
         channelNavigation.visibility = View.VISIBLE
     }
@@ -197,12 +264,16 @@ class MainActivity : AppCompatActivity() {
     private fun loadFriends() {
         val current = session ?: return
         val request = ++friendsRequest
-        friendHome.render(emptyList(), true, null)
+        friendsLoading = true
+        friendsError = null
+        refreshHomeBadges()
         lifecycleScope.launch {
             val result = runCatching { BackspaceApi.getHomeFriends(current.token) }
             if (request != friendsRequest || session?.token != current.token) return@launch
-            result.onSuccess { friendHome.render(it, false, null) }
-                .onFailure { friendHome.render(emptyList(), false, it.message ?: "친구 목록을 불러오지 못했습니다") }
+            friendsLoading = false
+            result.onSuccess { friends = it }
+                .onFailure { friendsError = it.message ?: "친구 목록을 불러오지 못했습니다" }
+            refreshHomeBadges()
         }
     }
 
@@ -367,21 +438,21 @@ class MainActivity : AppCompatActivity() {
         voiceCard.addView(voiceButtons)
 
         val body = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val homeTile = android.widget.FrameLayout(this).apply {
+            addView(spacesHeader, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+            homeUnreadDot = View(this@MainActivity).apply {
+                visibility = View.GONE
+                background = roundedBg(COLOR_ACCENT, 8)
+            }
+            addView(homeUnreadDot, android.widget.FrameLayout.LayoutParams(dp(9), dp(9), Gravity.END or Gravity.TOP))
+        }
         val rail = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBg(COLOR_BG, 16)
             setPadding(dp(6), dp(12), dp(6), dp(6))
             spacesScroll.setPadding(0, 0, 0, dp(68))
             spacesScroll.clipToPadding = false
-            addView(spacesHeader, LinearLayout.LayoutParams(MATCH, dp(42)).apply { bottomMargin = dp(12) })
-            val chatButton = android.widget.ImageButton(this@MainActivity).apply {
-                setImageResource(R.drawable.ic_chat_nav)
-                scaleType = android.widget.ImageView.ScaleType.CENTER
-                contentDescription = "채팅"
-                background = roundedBg(COLOR_SURFACE, 15)
-                setOnClickListener { showChannelNavigation() }
-            }
-            addView(chatButton, LinearLayout.LayoutParams(MATCH, dp(48)).apply { bottomMargin = dp(12) })
+            addView(homeTile, LinearLayout.LayoutParams(MATCH, dp(42)).apply { bottomMargin = dp(12) })
             addView(spacesScroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
         }
         val channelPane = LinearLayout(this).apply {
@@ -403,9 +474,13 @@ class MainActivity : AppCompatActivity() {
             addView(channelPane, LinearLayout.LayoutParams(0, MATCH, 1f))
             addView(chat, LinearLayout.LayoutParams(0, MATCH, 1f))
         }
-        friendHome = FriendHomePane(this, ::addHomeFriend, ::loadFriends)
+        friendHome = FriendHomePane(this, ::addHomeFriend, ::loadFriends, ::openFriendDm)
         pane.addView(channelNavigation, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         pane.addView(friendHome, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+        dmChat = TextChatPane(this, friendHome).apply {
+            setPadding(paddingLeft, paddingTop, paddingRight, dp(70))
+        }
+        pane.addView(dmChat, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         body.addView(pane, LinearLayout.LayoutParams(0, MATCH, 1f))
         val content = android.widget.FrameLayout(this)
         content.addView(body, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
@@ -459,6 +534,7 @@ class MainActivity : AppCompatActivity() {
                     loginStatusText.text = ""
                     renderAuthMode()
                     loadSpaces()
+                    session?.token?.let(dmConnection::start)
                     showFriendHome()
                 }
                 .onFailure { err ->
@@ -777,6 +853,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun logout() {
+        dmRequest++
+        dmRetry?.cancel()
+        dmConnection.stop()
+        dmChat.close()
+        dmEntries = emptyList()
+        friends = emptyList()
+        refreshHomeBadges()
         VoiceSessionService.leave(this)
         sessionStore.clear()
         session = null

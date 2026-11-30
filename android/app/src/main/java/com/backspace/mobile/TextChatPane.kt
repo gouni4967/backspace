@@ -70,13 +70,20 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
     }
     fun currentId(): String? = ch?.id
     fun sync(auth: String, updated: ChannelItem) { token = auth; ch = updated; syncChrome(updated) }
-    fun close() { loadReq++; sendReq++; token = null; spaceId = null; ch = null; msgs = emptyList(); sending = false; input.text.clear(); visibility = GONE; listPane.visibility = VISIBLE; backCb.isEnabled = false }
-    fun open(auth: String, sid: String?, target: ChannelItem) {
+    fun close() { afterRead = null; loadReq++; sendReq++; token = null; spaceId = null; ch = null; msgs = emptyList(); sending = false; input.text.clear(); visibility = GONE; listPane.visibility = VISIBLE; backCb.isEnabled = false }
+    private var afterRead: ((String, String) -> Unit)? = null
+
+    fun refreshDm(id: String) {
+        if (visibility == VISIBLE && ch?.id == id && ch?.type == "dm") load()
+    }
+
+    fun open(auth: String, sid: String?, target: ChannelItem, onRead: ((String, String) -> Unit)? = null) {
+        afterRead = onRead
         if (ch?.id != target.id) { input.text.clear(); msgs = emptyList() }
         token = auth; spaceId = sid; ch = target; sending = false; sendReq++; listPane.visibility = GONE; visibility = VISIBLE; backCb.isEnabled = true; syncChrome(target); load()
     }
     private fun syncChrome(c: ChannelItem) {
-        title.text = if (c.isText) "# ${c.name}" else "${c.name} · 채팅"; topic.text = c.topic.orEmpty(); topic.visibility = if (c.topic.isNullOrBlank()) GONE else VISIBLE; input.hint = "${c.name}에 메시지 입력"
+        title.text = if (c.type == "dm") c.name else if (c.isText) "# ${c.name}" else "${c.name} · 채팅"; topic.text = c.topic.orEmpty(); topic.visibility = if (c.topic.isNullOrBlank()) GONE else VISIBLE; input.hint = "${c.name}에 메시지 입력"
         val canSend = c.can(ChannelItem.SEND); composer.visibility = if (canSend) VISIBLE else GONE; readOnly.visibility = if (canSend) GONE else VISIBLE
         sendBtn.isEnabled = !sending; sendBtn.text = if (sending) "전송 중" else "전송"
     }
@@ -85,8 +92,8 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         if (!c.can(ChannelItem.HISTORY)) { setStatus("이전 메시지 기록 조회 권한이 없습니다"); render(); return }
         setStatus("메시지 불러오는 중..."); render(loading = true)
         act.lifecycleScope.launch {
-            runCatching { BackspaceApi.getMessages(auth, c.id) }
-                .onSuccess { if (req == loadReq && ch?.id == c.id && token == auth) { msgs = it; setStatus(null); render() } }
+            runCatching { BackspaceApi.getMessages(auth, c.id, dm = c.type == "dm") }
+                .onSuccess { if (req == loadReq && ch?.id == c.id && token == auth) { msgs = it; setStatus(null); render(); msgs.mapNotNull { message -> message.id.toBigIntegerOrNull() }.maxOrNull()?.let { id -> afterRead?.invoke(c.id, id.toString()) } } }
                 .onFailure { if (req == loadReq && ch?.id == c.id && token == auth) { val m = it.message ?: "메시지를 불러오지 못했습니다"; setStatus(m); render(error = m) } }
         }
     }
@@ -95,7 +102,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         val text = input.text.toString().trim(); if (text.isEmpty()) return
         val req = ++sendReq; sending = true; syncChrome(c); setStatus(null)
         act.lifecycleScope.launch {
-            runCatching { BackspaceApi.sendMessage(auth, c.id, text) }
+            runCatching { BackspaceApi.sendMessage(auth, c.id, text, dm = c.type == "dm") }
                 .onSuccess { s -> if (req == sendReq && ch?.id == c.id && token == auth) { sending = false; input.text.clear(); if (msgs.none { it.id == s.id }) msgs = msgs + s; syncChrome(c); render() } }
                 .onFailure { if (req == sendReq && ch?.id == c.id && token == auth) { sending = false; syncChrome(c); setStatus(it.message ?: "메시지 전송에 실패했습니다") } }
         }
