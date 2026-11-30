@@ -17,6 +17,8 @@ concurrency:
 
 jobs:
   build:
+    outputs:
+      signed_artifact: ${{ steps.signed_name.outputs.name }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -78,10 +80,14 @@ jobs:
             --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --out "$apk" "$unsigned"
           "$tools/apksigner" verify --print-certs "$apk"
           rm -f "$apk.idsig"
+      - name: Name signed APK artifact
+        id: signed_name
+        if: ${{ inputs.publish_android }}
+        run: echo "name=backspace-android-signed-apk-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         if: ${{ inputs.publish_android }}
         with:
-          name: backspace-android-signed-apk
+          name: ${{ steps.signed_name.outputs.name }}
           path: android/signed/*.apk
           if-no-files-found: error
 
@@ -94,7 +100,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: backspace-android-signed-apk
+          name: ${{ needs.build.outputs.signed_artifact }}
           path: signed
       - name: Publish Android update
         env:
