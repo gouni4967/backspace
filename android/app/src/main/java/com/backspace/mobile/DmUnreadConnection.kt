@@ -12,6 +12,8 @@ internal class DmUnreadConnection(
     private val baseUrl: String, private val http: OkHttpClient,
     private val onState: (List<DmUnreadEntry>) -> Unit, private val onMessage: (String) -> Unit,
     private val onRetry: () -> Unit,
+    private val onReady: () -> Unit,
+    private val onFriendsChanged: () -> Unit,
 ) {
     private val lock = Any()
     private var socket: WebSocket? = null
@@ -30,8 +32,17 @@ internal class DmUnreadConnection(
                 if (synchronized(lock) { webSocket !== socket }) return
                 val obj = try { JSONObject(text) } catch (_: Exception) { return }
                 when (obj.str("type")) {
-                    "ready" -> handleReady(webSocket, obj)
-                    "dm_message_created" -> obj.optJSONObject("message")?.optStr("dmChannelId")?.let(onMessage)
+                    "ready" -> {
+                        handleReady(webSocket, obj)
+                        onReady()
+                    }
+                    "message_created", "message_updated" ->
+                        obj.optJSONObject("message")?.optStr("channelId")?.let(onMessage)
+                    "dm_message_created", "dm_message_updated" ->
+                        obj.optJSONObject("message")?.optStr("dmChannelId")?.let(onMessage)
+                    "message_deleted" -> obj.optStr("channelId")?.let(onMessage)
+                    "dm_message_deleted" -> obj.optStr("dmChannelId")?.let(onMessage)
+                    "friend_request_accepted", "friend_removed" -> onFriendsChanged()
                     "channel_unread_count" -> applyCounts(webSocket, obj)
                     "dm_channel_created" -> onRetry()
                 }

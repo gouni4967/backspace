@@ -85,7 +85,7 @@ class FriendHomePane(
             orientation = VERTICAL; visibility = View.GONE; background = roundRect(ERR_BG, ERR_BORDER, 14f)
             setPadding(dp(14), dp(14), dp(14), dp(14)); layoutParams = lp(LayoutParams.MATCH_PARENT, bottom = 12)
             addView(errorText)
-            addView(actionButton("새로고침", ERR_BTN_TEXT, ERR_BTN_BG, ERR_BORDER, 12f, "친구 목록 새로고침", onRefresh), lp(LayoutParams.WRAP_CONTENT, top = 10))
+            addView(actionButton("다시 시도", ERR_BTN_TEXT, ERR_BTN_BG, ERR_BORDER, 12f, "친구 목록 다시 시도", onRefresh), lp(LayoutParams.WRAP_CONTENT, top = 10))
         }
         loadingRow.apply {
             orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; visibility = View.GONE

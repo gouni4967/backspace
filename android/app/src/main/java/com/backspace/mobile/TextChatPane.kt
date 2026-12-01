@@ -81,18 +81,25 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
             addView(act.actionBtn("←", C_SURF) { close() }.apply { contentDescription = "뒤로" }, LayoutParams(-2, -2))
             addView(avatarBadge, LayoutParams(act.dp(46), act.dp(46)).apply { marginStart = act.dp(8) })
             addView(LinearLayout(act).apply { orientation = VERTICAL; addView(title); addView(topic) }, LayoutParams(0, -2, 1f).apply { marginStart = act.dp(8); marginEnd = act.dp(8) })
-            addView(act.actionBtn("새로고침", C_SURF) { load() }, LayoutParams(-2, -2))
         }
         addView(top, LayoutParams(-1, -2).apply { bottomMargin = act.dp(6) }); addView(status, LayoutParams(-1, -2)); addView(scroll, LayoutParams(-1, 0, 1f))
         addView(composer, LayoutParams(-1, -2).apply { topMargin = act.dp(8); bottomMargin = act.dp(4) }); addView(readOnly, LayoutParams(-1, -2).apply { topMargin = act.dp(8); bottomMargin = act.dp(4) })
     }
     fun currentId(): String? = ch?.id
     fun sync(auth: String, updated: ChannelItem) { token = auth; ch = updated; syncChrome(updated) }
-    fun close() { avatarRequest?.cancel(); dmProfile = null; afterRead = null; loadReq++; sendReq++; token = null; spaceId = null; ch = null; msgs = emptyList(); sending = false; input.text.clear(); visibility = GONE; listPane.visibility = VISIBLE; backCb.isEnabled = false; onNavigationChanged() }
+    fun close() { incomingRefresh?.cancel(); avatarRequest?.cancel(); dmProfile = null; afterRead = null; loadReq++; sendReq++; token = null; spaceId = null; ch = null; msgs = emptyList(); sending = false; input.text.clear(); visibility = GONE; listPane.visibility = VISIBLE; backCb.isEnabled = false; onNavigationChanged() }
     private var afterRead: ((String, String) -> Unit)? = null
 
-    fun refreshDm(id: String) {
-        if (visibility == VISIBLE && ch?.id == id && ch?.type == "dm") load()
+    private var incomingRefresh: kotlinx.coroutines.Job? = null
+
+    fun receiveChatChange(id: String? = null) {
+        val channel = ch ?: return
+        if (visibility != VISIBLE || (id != null && channel.id != id)) return
+        incomingRefresh?.cancel()
+        incomingRefresh = act.lifecycleScope.launch {
+            kotlinx.coroutines.delay(160)
+            if (visibility == VISIBLE && ch?.id == channel.id) load(background = true)
+        }
     }
 
     fun open(auth: String, sid: String?, target: ChannelItem, profile: HomeFriend? = null, onRead: ((String, String) -> Unit)? = null) {
@@ -125,14 +132,14 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         val canSend = c.can(ChannelItem.SEND); composer.visibility = if (canSend) VISIBLE else GONE; readOnly.visibility = if (canSend) GONE else VISIBLE
         sendBtn.isEnabled = !sending; sendBtn.text = if (sending) "전송 중" else "전송"
     }
-    private fun load() {
+    private fun load(background: Boolean = false) {
         val auth = token ?: return; val c = ch ?: return; val req = ++loadReq
         if (!c.can(ChannelItem.HISTORY)) { setStatus("이전 메시지 기록 조회 권한이 없습니다"); render(); return }
-        setStatus("메시지 불러오는 중..."); render(loading = true)
+        if (!background) { setStatus("메시지 불러오는 중..."); render(loading = true) }
         act.lifecycleScope.launch {
             runCatching { BackspaceApi.getMessages(auth, c.id, dm = c.type == "dm") }
-                .onSuccess { if (req == loadReq && ch?.id == c.id && token == auth) { msgs = it; setStatus(null); render(); msgs.mapNotNull { message -> message.id.toBigIntegerOrNull() }.maxOrNull()?.let { id -> afterRead?.invoke(c.id, id.toString()) } } }
-                .onFailure { if (req == loadReq && ch?.id == c.id && token == auth) { val m = it.message ?: "메시지를 불러오지 못했습니다"; setStatus(m); render(error = m) } }
+                .onSuccess { if (req == loadReq && ch?.id == c.id && token == auth) { msgs = it; setStatus(null); render(preserveScroll = background); msgs.mapNotNull { message -> message.id.toBigIntegerOrNull() }.maxOrNull()?.let { id -> afterRead?.invoke(c.id, id.toString()) } } }
+                .onFailure { if (req == loadReq && ch?.id == c.id && token == auth) { val m = it.message ?: "메시지를 불러오지 못했습니다"; setStatus(m); render(error = m, preserveScroll = background) } }
         }
     }
     private fun send() {
@@ -194,7 +201,8 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         }
     }
 
-    private fun render(loading: Boolean = false, error: String? = null) {
+    private fun render(loading: Boolean = false, error: String? = null, preserveScroll: Boolean = false) {
+        val priorScroll = scroll.scrollY.takeIf { preserveScroll && scroll.canScrollVertically(1) }
         list.removeAllViews(); val c = ch ?: return
         val empty = when { loading && msgs.isEmpty() -> "메시지를 불러오는 중입니다..."; error != null && msgs.isEmpty() -> error; msgs.isEmpty() -> when { !c.can(ChannelItem.HISTORY) -> "이전 메시지 기록을 볼 권한이 없습니다"; c.can(ChannelItem.SEND) -> "아직 메시지가 없습니다. 첫 대화를 시작해 보세요."; else -> "아직 메시지가 없습니다." }; else -> null }
         if (empty != null) { list.addView(act.label(empty, 13f, C_MUTED).apply { setPadding(act.dp(6), act.dp(14), act.dp(6), act.dp(6)) }); if (error != null) list.addView(act.actionBtn("다시 시도", C_SURF) { load() }, LayoutParams(-2, -2).apply { topMargin = act.dp(8) }); return }
@@ -220,7 +228,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
             previous = message
             previousDay = day
         }
-        scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
+        scroll.post { if (priorScroll == null) scroll.fullScroll(View.FOCUS_DOWN) else scroll.scrollTo(0, priorScroll) }
     }
     private fun addMessageGroup(message: MessageItem): LinearLayout {
         val column = LinearLayout(act).apply { orientation = VERTICAL }

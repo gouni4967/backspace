@@ -197,7 +197,15 @@ class MainActivity : AppCompatActivity() {
                     refreshHomeBadges()
                 }
             } },
-            onMessage = { id -> runOnUiThread { dmChat.refreshDm(id) } },
+            onMessage = { id -> runOnUiThread {
+                dmChat.receiveChatChange(id)
+                chatPane?.receiveChatChange(id)
+            } },
+            onReady = { runOnUiThread {
+                dmChat.receiveChatChange()
+                chatPane?.receiveChatChange()
+            } },
+            onFriendsChanged = { runOnUiThread { loadFriends() } },
             onRetry = { runOnUiThread {
                 if (session != null && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && dmRetry?.isActive != true) {
                     dmRetry = lifecycleScope.launch {
@@ -282,36 +290,22 @@ class MainActivity : AppCompatActivity() {
 
     private fun addHomeFriend() {
         val current = session ?: return
-        val input = EditText(this).apply {
-            hint = "사용자 이름"
-            isSingleLine = true
-        }
-        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("친구 추가")
-            .setView(input)
-            .setNegativeButton("취소", null)
-            .setPositiveButton("요청 보내기", null)
-            .show()
-        val send = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
-        send.setOnClickListener {
-            val username = input.text.toString().trim()
-            if (username.isEmpty()) {
-                input.error = "사용자 이름을 입력하세요"
-                return@setOnClickListener
-            }
-            send.isEnabled = false
+        lateinit var dialog: AddFriendDialog
+        dialog = AddFriendDialog(this) { username ->
+            dialog.setSending(true)
             lifecycleScope.launch {
                 val result = runCatching { BackspaceApi.sendHomeFriendRequest(current.token, username) }
                 if (!dialog.isShowing || session?.token != current.token) return@launch
-                send.isEnabled = true
+                dialog.setSending(false)
                 result.onSuccess {
                     dialog.dismiss()
                     android.widget.Toast.makeText(this@MainActivity, "친구 요청을 보냈습니다", android.widget.Toast.LENGTH_SHORT).show()
                 }.onFailure {
-                    input.error = it.message ?: "친구 요청을 보내지 못했습니다"
+                    dialog.showError(it.message ?: "친구 요청을 보내지 못했습니다")
                 }
             }
         }
+        dialog.show()
     }
 
     private fun buildMainView(): LinearLayout {
@@ -340,12 +334,8 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
             setTextColor(COLOR_TEXT)
         }
-        val refreshBtn = styledButton("새로고침", COLOR_SURFACE) {
-            if (friendHome.visibility == View.VISIBLE) loadFriends() else loadSpaces()
-        }
         val logoutBtn = styledButton("로그아웃", COLOR_SURFACE) { logout() }
         header.addView(userTitleText, LinearLayout.LayoutParams(0, WRAP, 1f))
-        header.addView(refreshBtn, LinearLayout.LayoutParams(WRAP, WRAP).apply { marginEnd = dp(8) })
         header.addView(logoutBtn, LinearLayout.LayoutParams(WRAP, WRAP))
 
         statusBannerText = TextView(this).apply {
