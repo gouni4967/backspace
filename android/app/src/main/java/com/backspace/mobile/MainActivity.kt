@@ -967,12 +967,15 @@ class MainActivity : AppCompatActivity() {
                 else prejoinParticipantNames(item.id, selectedSpaceId)
             } else emptyList()
             val row = styledButton(if (item.isText) "#  ${item.name}" else item.name,
-                if (active) COLOR_ACTIVE else COLOR_CARD) {
+                if (active) COLOR_ACTIVE else COLOR_SURFACE) {
                 if (item.isText) session?.token?.let { chatPane?.open(it, selectedSpaceId, item) }
                 else if (active) openActiveVoice()
                 else openRoomSheet(item)
             }.apply {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                background = roundedBg(if (active) COLOR_ACTIVE else COLOR_SURFACE, 12).apply {
+                    setStroke(dp(1).coerceAtLeast(1), Color.parseColor(if (active) "#665A9A" else "#383846"))
+                }
                 minHeight = dp(48)
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
@@ -987,7 +990,9 @@ class MainActivity : AppCompatActivity() {
                     else -> "${item.name}, 음성 채널"
                 }
             }
-            channelsList.addView(row, LinearLayout.LayoutParams(MATCH, WRAP))
+            channelsList.addView(row, LinearLayout.LayoutParams(MATCH, WRAP).apply {
+                bottomMargin = dp(if (occupants.isEmpty()) 6 else 2)
+            })
             if (occupants.isNotEmpty()) {
                 val sub = TextView(this).apply {
                     text = "참여 중 (${occupants.size}) · ${occupants.joinToString(", ")}"
