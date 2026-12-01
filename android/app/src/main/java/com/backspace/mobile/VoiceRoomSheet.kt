@@ -19,6 +19,7 @@ import android.widget.TextView
 internal class VoiceRoomSheet(
     private val context: Context, title: String, private val onJoin: () -> Unit,
     private val onLeave: () -> Unit, private val onMute: () -> Unit, private val onChat: () -> Unit,
+    private val onDismiss: () -> Unit = {},
 ) {
     private val dialog = Dialog(context)
     private var isJoined = false; private var isConnecting = false; private var isJoinable = true
@@ -66,6 +67,7 @@ internal class VoiceRoomSheet(
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setLayout(MATCH_PARENT, WRAP_CONTENT); setGravity(Gravity.BOTTOM); setDimAmount(0.6f)
         }
+        dialog.setOnDismissListener { onDismiss() }
         render(joined = false, connecting = false, muted = false, participants = emptyList(), canJoin = true)
     }
 
@@ -75,6 +77,7 @@ internal class VoiceRoomSheet(
     fun render(
         joined: Boolean, connecting: Boolean, muted: Boolean,
         participants: List<String>, canJoin: Boolean, error: String? = null,
+        presenceSynced: Boolean = false,
     ) {
         isJoined = joined; isConnecting = connecting; isJoinable = canJoin
         val members = participants.filter { it.isNotBlank() }
@@ -91,7 +94,10 @@ internal class VoiceRoomSheet(
             }
             connecting -> { attendeeTitle.text = "연결 준비 중"; attendeeBody.text = "음성 공간에 연결하고 있어요." }
             joined -> { attendeeTitle.text = "참여 중"; attendeeBody.text = "표시할 다른 참여자가 아직 없어요." }
-            else -> { attendeeTitle.text = "참여자 현황"; attendeeBody.text = "입장 후 현재 참여 중인 멤버를 확인할 수 있어요." }
+            else -> {
+                attendeeTitle.text = "참여자 현황"
+                attendeeBody.text = if (presenceSynced) "현재 참여 중인 멤버가 없어요." else "입장 후 현재 참여 중인 멤버를 확인할 수 있어요."
+            }
         }
         micHint.text = if (joined) { if (muted) "내 마이크 음소거됨" else "내 마이크 켜짐" } else { if (muted) "입장 전 음소거 켜짐" else "입장 시 마이크 켜짐" }
         micHint.setTextColor(Color.parseColor(if (muted) "#FBBF24" else "#C4B5FD"))

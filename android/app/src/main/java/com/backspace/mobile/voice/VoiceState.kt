@@ -13,6 +13,15 @@ enum class VoicePhase {
     ERROR,
 }
 
+data class VoiceParticipant(
+    val identity: String,
+    val userId: String?,
+    val name: String,
+    val isLocal: Boolean,
+    val isMuted: Boolean,
+    val isSpeaking: Boolean,
+)
+
 data class VoiceUiState(
     val phase: VoicePhase = VoicePhase.IDLE,
     val channelId: String? = null,
@@ -20,6 +29,7 @@ data class VoiceUiState(
     val muted: Boolean = false,
     val wsReady: Boolean = false,
     val participants: List<String> = emptyList(),
+    val participantTiles: List<VoiceParticipant> = emptyList(),
     val message: String? = null,
 )
 

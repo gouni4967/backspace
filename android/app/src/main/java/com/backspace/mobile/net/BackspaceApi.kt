@@ -157,7 +157,16 @@ object BackspaceApi {
                 if (!t.equals("text", true) && !t.equals("voice", true)) continue; val id = o.optStr("id") ?: continue
                 add(ChannelItem(id, o.optStr("name") ?: id, t, o.optStr("categoryId"), o.optInt("position", 0), o.optStr("topic"), o.optStr("myPermissions"))) }
         }.sortedBy { it.position } }
-        com.backspace.mobile.data.SpaceDetail(cats, chs)
+        val members = (json.optJSONArray("members") ?: JSONArray()).let { a -> buildList {
+            for (i in 0 until a.length()) {
+                val o = a.optJSONObject(i) ?: continue
+                val u = o.optJSONObject("user")
+                val uid = o.optStr("userId") ?: u?.optStr("id") ?: continue
+                val name = o.optStr("nickname") ?: u?.optStr("displayName") ?: u?.optStr("username") ?: continue
+                add(com.backspace.mobile.data.SpaceMemberItem(uid, name))
+            }
+        } }
+        com.backspace.mobile.data.SpaceDetail(cats, chs, members)
     }
     suspend fun getMessages(token: String, channelId: String, limit: Int = 50, dm: Boolean = false): List<com.backspace.mobile.data.MessageItem> = withContext(Dispatchers.IO) {
         val url = apiUrl(if (dm) "dm" else "channels", channelId, "messages").addQueryParameter("limit", limit.toString()).build()

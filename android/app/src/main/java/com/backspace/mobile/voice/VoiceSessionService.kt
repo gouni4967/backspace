@@ -132,7 +132,7 @@ class VoiceSessionService : Service() {
                     message = null,
                 )
             }
-            updateNotification(channelName, "연결됨 · 마이크 켜짐")
+            updateNotification(channelName, if (startMuted) "연결됨 · 음소거" else "연결됨 · 마이크 켜짐")
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -245,7 +245,15 @@ class VoiceSessionService : Service() {
             }
 
             is RoomEvent.ParticipantConnected,
-            is RoomEvent.ParticipantDisconnected -> {
+            is RoomEvent.ParticipantDisconnected,
+            is RoomEvent.ActiveSpeakersChanged,
+            is RoomEvent.TrackMuted,
+            is RoomEvent.TrackUnmuted,
+            is RoomEvent.TrackPublished,
+            is RoomEvent.TrackUnpublished,
+            is RoomEvent.TrackSubscribed,
+            is RoomEvent.TrackUnsubscribed,
+            is RoomEvent.ParticipantNameChanged -> {
                 refreshParticipants(lkRoom)
             }
 
@@ -261,19 +269,48 @@ class VoiceSessionService : Service() {
     }
 
     private fun refreshParticipants(lkRoom: Room) {
-        val names = buildList {
-            val localName = lkRoom.localParticipant.name?.takeIf { it.isNotBlank() }
-                ?: lkRoom.localParticipant.identity?.value
-                ?: "나"
-            add("$localName (나)")
+        val tiles = buildList {
+            val local = lkRoom.localParticipant
+            val localRawId = local.identity?.value.orEmpty()
+            val (localUserId, localName) = parseIdentity(localRawId, local.name, "나")
+            val localMuted = muted || !local.isMicrophoneEnabled()
+            add(
+                VoiceParticipant(
+                    identity = localRawId.ifBlank { "local" },
+                    userId = localUserId,
+                    name = localName,
+                    isLocal = true,
+                    isMuted = localMuted,
+                    isSpeaking = local.isSpeaking && !localMuted,
+                )
+            )
             lkRoom.remoteParticipants.values.forEach { remote ->
-                val label = remote.name?.takeIf { it.isNotBlank() }
-                    ?: remote.identity?.value
-                    ?: "참여자"
-                add(label)
+                val rawId = remote.identity?.value.orEmpty()
+                val (uid, label) = parseIdentity(rawId, remote.name, "참여자")
+                val remoteMuted = !remote.isMicrophoneEnabled()
+                add(
+                    VoiceParticipant(
+                        identity = rawId.ifBlank { label },
+                        userId = uid,
+                        name = label,
+                        isLocal = false,
+                        isMuted = remoteMuted,
+                        isSpeaking = remote.isSpeaking && !remoteMuted,
+                    )
+                )
             }
         }
-        VoiceStateStore.update { it.copy(participants = names) }
+        val names = tiles.map { if (it.isLocal) "${it.name} (나)" else it.name }
+        VoiceStateStore.update { it.copy(participants = names, participantTiles = tiles) }
+    }
+
+    private fun parseIdentity(rawIdentity: String, explicitName: String?, fallback: String): Pair<String?, String> {
+        val clean = rawIdentity.trim()
+        val colon = clean.indexOf(':')
+        val userId = if (colon > 0) clean.substring(0, colon).trim().ifEmpty { null } else null
+        val identityName = if (colon >= 0) clean.substring(colon + 1).trim() else clean
+        val displayName = explicitName?.trim()?.takeIf { it.isNotEmpty() } ?: identityName.ifEmpty { fallback }
+        return userId to displayName
     }
 
     private suspend fun toggleMute() {
@@ -284,6 +321,7 @@ class VoiceSessionService : Service() {
         }.onSuccess {
             muted = nextMuted
             VoiceStateStore.update { it.copy(muted = nextMuted) }
+            refreshParticipants(currentRoom)
             updateNotification(activeChannelName.orEmpty(), if (nextMuted) "연결됨 · 음소거" else "연결됨 · 마이크 켜짐")
         }
     }

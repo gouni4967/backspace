@@ -29,6 +29,7 @@ import com.backspace.mobile.data.ChannelItem
 import com.backspace.mobile.data.SessionStore
 import com.backspace.mobile.data.SpaceItem
 import com.backspace.mobile.net.BackspaceApi
+import com.backspace.mobile.voice.VoiceParticipant
 import com.backspace.mobile.voice.VoicePhase
 import com.backspace.mobile.voice.VoiceSessionService
 import com.backspace.mobile.voice.VoiceStateStore
@@ -44,6 +45,11 @@ class MainActivity : AppCompatActivity() {
     private var channelsLoading = false; private var channelsError: String? = null; private var spacesReqId = 0; private var detailReqId = 0; private var chatPane: TextChatPane? = null
     private var pendingJoinChannel: ChannelItem? = null
     private var voiceState: VoiceUiState = VoiceUiState()
+    private var voicePresence: VoicePresenceSnapshot = VoicePresenceSnapshot()
+    private val spaceMemberNamesBySpace = LinkedHashMap<String, Map<String, String>>()
+    private lateinit var activeVoicePane: ActiveVoicePane
+    private var activeVoiceChannel: ChannelItem? = null
+    private var activeVoiceSpaceId: String? = null
 
     private lateinit var loginContainer: LinearLayout
     private lateinit var mainContainer: LinearLayout
@@ -207,6 +213,15 @@ class MainActivity : AppCompatActivity() {
                 chatPane?.receiveChatChange()
             } },
             onFriendsChanged = { runOnUiThread { loadFriends() } },
+            onVoicePresence = { snapshot -> runOnUiThread {
+                if (session != null && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    voicePresence = snapshot
+                    renderChannels()
+                    updateRoomSheet()
+                    renderVoiceBar()
+                    renderActiveVoice()
+                }
+            } },
             onRetry = { runOnUiThread {
                 if (session != null && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && dmRetry?.isActive != true) {
                     dmRetry = lifecycleScope.launch {
@@ -409,6 +424,9 @@ class MainActivity : AppCompatActivity() {
             background = roundedBg(COLOR_CARD, 12)
             setPadding(dp(14), dp(12), dp(14), dp(12))
             visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { openActiveVoice() }
         }
         voiceTitleText = TextView(this).apply {
             textSize = 15f
@@ -427,7 +445,7 @@ class MainActivity : AppCompatActivity() {
             VoiceSessionService.toggleMute(this)
         }
         leaveButton = styledButton("나가기", COLOR_DANGER) {
-            VoiceSessionService.leave(this)
+            leaveActiveVoice()
         }
         voiceButtons.addView(muteButton, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = dp(8) })
         voiceButtons.addView(leaveButton, LinearLayout.LayoutParams(0, WRAP, 1f))
@@ -490,6 +508,14 @@ class MainActivity : AppCompatActivity() {
         content.addView(dmChat, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         settingsPane = UserSettingsPane(this, ::applySessionUpdate, ::logout, ::updateNavigation)
         content.addView(settingsPane, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+        activeVoicePane = ActiveVoicePane(
+            act = this,
+            onToggleMute = { VoiceSessionService.toggleMute(this) },
+            onHangUp = { leaveActiveVoice() },
+            onOpenChat = { openActiveVoiceChat() },
+            onVisibilityChanged = { renderVoiceBar() },
+        )
+        content.addView(activeVoicePane, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         container.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { topMargin = dp(6) })
         container.addView(voiceCard, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
         return container
@@ -500,7 +526,13 @@ class MainActivity : AppCompatActivity() {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 VoiceStateStore.state.collect { state ->
                     voiceState = state
+                    if (state.phase == VoicePhase.IDLE) {
+                        activeVoiceChannel = null
+                        activeVoiceSpaceId = null
+                        activeVoicePane.close()
+                    }
                     renderVoiceBar()
+                    renderActiveVoice()
                     updateRoomSheet()
                     renderChannels()
                 }
@@ -584,8 +616,12 @@ class MainActivity : AppCompatActivity() {
                 .onSuccess { detail ->
                     if (reqId != detailReqId || selectedSpaceId != spaceId || session?.token != current.token) return@onSuccess
                     channelsLoading = false; channelsError = null; categories = detail.categories; channels = detail.channels; renderChannels()
+                    if (detail.members.isNotEmpty()) {
+                        spaceMemberNamesBySpace[spaceId] = detail.members.associate { it.userId to it.name }
+                        renderChannels(); updateRoomSheet(); renderVoiceBar(); renderActiveVoice()
+                    }
                     statusBannerText.text = if (channels.isEmpty()) "접근 가능한 채널이 없습니다" else "텍스트 ${channels.count { it.isText }}개 · 음성 ${channels.count { !it.isText }}개"
-                    chatPane?.currentId()?.let { id -> channels.firstOrNull { it.id == id && it.isText }?.let { chatPane?.sync(current.token, it) } ?: run { chatPane?.close(); statusBannerText.text = "선택한 채널에 더 이상 접근할 수 없습니다" } }
+                    chatPane?.currentId()?.let { id -> channels.firstOrNull { it.id == id }?.let { chatPane?.sync(current.token, it) } ?: run { chatPane?.close(); statusBannerText.text = "선택한 채널에 더 이상 접근할 수 없습니다" } }
                 }
                 .onFailure { err ->
                     if (reqId != detailReqId || selectedSpaceId != spaceId || session?.token != current.token) return@onFailure
@@ -722,8 +758,12 @@ class MainActivity : AppCompatActivity() {
             },
             onChat = {
                 roomSheet?.dismiss()
-                session?.token?.let { chatPane?.open(it, selectedSpaceId, channel) }
+                session?.token?.let {
+                    dmChat.close()
+                    chatPane?.open(it, selectedSpaceId, channel)
+                }
             },
+            onDismiss = { if (sheetChannel?.id == channel.id) { sheetChannel = null; roomSheet = null } },
         ).also { it.show() }
         updateRoomSheet()
     }
@@ -733,13 +773,16 @@ class MainActivity : AppCompatActivity() {
         val state = voiceState
         val sameRoom = state.channelId == channel.id
         val joining = sameRoom && (state.phase == VoicePhase.CONNECTING || state.phase == VoicePhase.RECONNECTING)
+        val liveNames = if (sameRoom && state.participantTiles.isNotEmpty()) resolvedActiveParticipantNames() else emptyList()
+        val shownParticipants = if (liveNames.isNotEmpty()) liveNames else prejoinParticipantNames(channel.id, selectedSpaceId)
         roomSheet?.render(
             joined = sameRoom && state.phase == VoicePhase.CONNECTED,
             connecting = joining,
             muted = if (sameRoom) state.muted else joinMuted,
-            participants = if (sameRoom) state.participants else emptyList(),
+            participants = shownParticipants,
             canJoin = channel.can(ChannelItem.CONNECT),
             error = state.message.takeIf { sameRoom && state.phase == VoicePhase.ERROR },
+            presenceSynced = voicePresence.synced,
         )
     }
 
@@ -779,9 +822,14 @@ class MainActivity : AppCompatActivity() {
             val item = channel ?: return@forEach
             val active = voiceState.channelId == item.id &&
                 voiceState.phase != VoicePhase.IDLE && voiceState.phase != VoicePhase.ERROR
+            val occupants = if (!item.isText) {
+                if (active && voiceState.participantTiles.isNotEmpty()) resolvedActiveParticipantNames()
+                else prejoinParticipantNames(item.id, selectedSpaceId)
+            } else emptyList()
             val row = styledButton(if (item.isText) "#  ${item.name}" else item.name,
                 if (active) COLOR_ACTIVE else COLOR_CARD) {
                 if (item.isText) session?.token?.let { chatPane?.open(it, selectedSpaceId, item) }
+                else if (active) openActiveVoice()
                 else openRoomSheet(item)
             }.apply {
                 gravity = Gravity.START or Gravity.CENTER_VERTICAL
@@ -795,15 +843,28 @@ class MainActivity : AppCompatActivity() {
                 contentDescription = when {
                     item.isText -> "${item.name}, 텍스트 채널"
                     active -> "${item.name}, 음성 채널, 참여 중"
+                    occupants.isNotEmpty() -> "${item.name}, 음성 채널, 참여자 ${occupants.size}명: ${occupants.joinToString(", ")}"
                     else -> "${item.name}, 음성 채널"
                 }
             }
             channelsList.addView(row, LinearLayout.LayoutParams(MATCH, WRAP))
+            if (occupants.isNotEmpty()) {
+                val sub = TextView(this).apply {
+                    text = "참여 중 (${occupants.size}) · ${occupants.joinToString(", ")}"
+                    textSize = 12f
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    setTextColor(if (active) Color.parseColor("#C4B5FD") else COLOR_MUTED)
+                    setPadding(dp(38), 0, dp(12), dp(8))
+                    setOnClickListener { if (active) openActiveVoice() else openRoomSheet(item) }
+                }
+                channelsList.addView(sub, LinearLayout.LayoutParams(MATCH, WRAP))
+            }
         }
     }
 
     private fun renderVoiceBar() {
-        if (voiceState.phase == VoicePhase.IDLE) {
+        if (voiceState.phase == VoicePhase.IDLE || activeVoicePane.visibility == View.VISIBLE) {
             voiceCard.visibility = View.GONE
             return
         }
@@ -815,11 +876,12 @@ class MainActivity : AppCompatActivity() {
             VoicePhase.ERROR -> "오류"
             VoicePhase.IDLE -> ""
         }
-        voiceTitleText.text = "${voiceState.channelName ?: "음성 채널"} · $statusLabel"
+        voiceTitleText.text = "${voiceState.channelName ?: "음성 채널"} · $statusLabel  ↗"
+        val names = resolvedActiveParticipantNames().ifEmpty { voiceState.participants }
         val detail = buildString {
-            if (voiceState.participants.isNotEmpty()) {
+            if (names.isNotEmpty()) {
                 append("참여자: ")
-                append(voiceState.participants.joinToString(", "))
+                append(names.joinToString(", "))
             }
             voiceState.message?.takeIf { it.isNotBlank() }?.let {
                 if (isNotEmpty()) append("\n")
@@ -828,9 +890,74 @@ class MainActivity : AppCompatActivity() {
         }
         voiceDetailText.text = detail
         muteButton.text = if (voiceState.muted) "음소거 해제" else "음소거"
+        leaveButton.text = if (voiceState.phase == VoicePhase.ERROR) "닫기" else "나가기"
         val connected = voiceState.phase == VoicePhase.CONNECTED || voiceState.phase == VoicePhase.RECONNECTING
         muteButton.isEnabled = connected
     }
+
+    private fun openActiveVoice() {
+        if (voiceState.phase == VoicePhase.IDLE) return
+        activeVoicePane.open()
+        renderActiveVoice()
+    }
+
+    private fun renderActiveVoice() {
+        if (activeVoicePane.visibility != View.VISIBLE) return
+        val channelId = voiceState.channelId
+        val resolvedTiles = resolvedActiveParticipantTiles()
+        val prejoin = channelId?.let { prejoinParticipantNames(it, activeVoiceSpaceId ?: voicePresence.channelToSpace[it]) }.orEmpty()
+        activeVoicePane.render(
+            state = voiceState,
+            tiles = resolvedTiles,
+            prejoinNames = prejoin,
+            canOpenChat = resolveActiveVoiceTarget() != null,
+        )
+    }
+
+    private fun leaveActiveVoice() {
+        activeVoicePane.close()
+        if (voiceState.phase == VoicePhase.ERROR) {
+            VoiceStateStore.reset()
+        } else {
+            VoiceSessionService.leave(this)
+        }
+    }
+
+    private fun openActiveVoiceChat() {
+        val current = session ?: return
+        val (spaceId, channel) = resolveActiveVoiceTarget() ?: return
+        activeVoicePane.close()
+        dmChat.close()
+        chatPane?.open(current.token, spaceId, channel)
+    }
+
+    private fun resolveActiveVoiceTarget(): Pair<String?, ChannelItem>? {
+        val channelId = voiceState.channelId ?: return null
+        activeVoiceChannel?.takeIf { it.id == channelId }?.let { return activeVoiceSpaceId to it }
+        channels.firstOrNull { it.id == channelId }?.let { return selectedSpaceId to it }
+        return voicePresence.voiceChannels[channelId]?.let { (sid, ch) -> sid.ifBlank { null } to ch }
+    }
+
+    private fun prejoinParticipantNames(channelId: String, spaceIdHint: String?): List<String> {
+        val sid = spaceIdHint ?: voicePresence.channelToSpace[channelId]
+        val extra = sid?.let(spaceMemberNamesBySpace::get).orEmpty()
+        return voicePresence.participantNames(channelId, extra)
+    }
+
+    private fun resolvedActiveParticipantTiles(): List<VoiceParticipant> {
+        val channelId = voiceState.channelId
+        val sid = activeVoiceSpaceId ?: channelId?.let(voicePresence.channelToSpace::get)
+        val extra = sid?.let(spaceMemberNamesBySpace::get).orEmpty()
+        return voiceState.participantTiles.map { tile ->
+            val resolved = tile.userId?.let { uid ->
+                voicePresence.resolveName(channelId, uid, extra, fallback = tile.name)
+            } ?: tile.name
+            if (resolved == tile.name) tile else tile.copy(name = resolved)
+        }
+    }
+
+    private fun resolvedActiveParticipantNames(): List<String> =
+        resolvedActiveParticipantTiles().map { if (it.isLocal) "${it.name} (나)" else it.name }
 
     private fun requestJoinVoice(channel: ChannelItem) {
         if (!channel.can(ChannelItem.CONNECT)) { statusBannerText.text = "이 음성 채널에 접속할 권한이 없습니다"; return }
@@ -853,7 +980,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun startVoiceJoin(channel: ChannelItem) {
         val current = session ?: return
+        activeVoiceChannel = channel
+        activeVoiceSpaceId = selectedSpaceId
+        roomSheet?.dismiss()
         VoiceSessionService.join(this, current.token, channel.id, channel.name, joinMuted || !channel.can(21))
+        activeVoicePane.open()
+        renderActiveVoice()
     }
 
     private fun applySessionUpdate(updated: AuthSession) {
@@ -866,9 +998,14 @@ class MainActivity : AppCompatActivity() {
         dmRequest++
         dmRetry?.cancel()
         dmConnection.stop()
+        activeVoicePane.close()
+        roomSheet?.dismiss(); roomSheet = null; sheetChannel = null
         dmChat.close()
         dmEntries = emptyList()
         friends = emptyList()
+        voicePresence = VoicePresenceSnapshot()
+        spaceMemberNamesBySpace.clear()
+        activeVoiceChannel = null; activeVoiceSpaceId = null
         refreshHomeBadges()
         VoiceSessionService.leave(this)
         sessionStore.clear()
