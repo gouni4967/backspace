@@ -169,7 +169,7 @@ export function handleClientEvent(
       handleVoiceJoin(event, userId, ws);
       break;
     case 'voice_leave':
-      handleVoiceLeave(userId);
+      handleVoiceLeave(userId, ws);
       break;
     case 'dm_message_create':
       handleDmMessageCreate(event, userId, ws);
@@ -748,7 +748,14 @@ function handleVoiceJoin(event: Record<string, unknown>, userId: string, ws: Web
   }
 }
 
-function handleVoiceLeave(userId: string): void {
+function handleVoiceLeave(userId: string, ws?: WebSocket): void {
+  // A displaced or non-owning socket must not tear down another live
+  // session's voice room (e.g. same-account displacement race). When no
+  // socket currently owns voice (reconnect grace), allow the leave.
+  if (ws) {
+    const ownerWs = connectionManager.getVoiceWs(userId);
+    if (ownerWs && ownerWs !== ws) return;
+  }
   // A call hosted on a peer, joined through this instance, is voice the user
   // holds here too: the client leaves it this way when it joins voice on
   // another instance, which tells this one nothing else.

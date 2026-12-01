@@ -508,18 +508,19 @@ function handleEvent(origin: string, event: ServerEvent, readyAlreadyDelivered =
         // at broadcast and hardware time.
       }
 
-      // Server-authoritative voice session check: if we had a voice connection
-      // but the server's voiceStates doesn't include us (server restarted and
-      // lost in-memory voiceRooms), tear down the stale LiveKit session cleanly.
-      // If the server still knows about us (WS blip, not a restart), do nothing —
-      // useLiveKit's ConnectionStateChanged handler will re-register if needed.
+      // Rebind or reassert an active space voice session on ready. On a fresh
+      // socket (`!readyAlreadyDelivered`), the server may still list us inside
+      // its 60s VOICE_RECONNECT_GRACE_MS window while `voiceWs` is unbound;
+      // LiveKit runs on a separate transport and will not fire a reconnect to
+      // re-register. Re-sending `voice_join` binds the replacement socket
+      // idempotently (no leave/join flicker) and cancels the grace eviction.
       {
         const { currentVoiceChannelId } = useVoiceStore.getState();
         if (currentVoiceChannelId) {
           const voiceOrigin = getChannelOrigin(currentVoiceChannelId);
           if (voiceOrigin === origin) {
             const serverKnowsUs = event.voiceStates?.[currentVoiceChannelId]?.includes(event.user.id);
-            if (!serverKnowsUs) {
+            if (!serverKnowsUs || !readyAlreadyDelivered) {
               const activeRoom = getActiveRoom();
               const localStatus = useVoiceStore.getState().voiceConnectionStatus;
               const recoverable = localStatus === 'connecting'
@@ -530,9 +531,6 @@ function handleEvent(origin: string, event: ServerEvent, readyAlreadyDelivered =
                   || activeRoom.state === LiveKitConnectionState.Reconnecting
                 ));
               if (recoverable) {
-                // A ready snapshot can race the new socket's voice
-                // registration. Reassert the session and keep LiveKit's own
-                // reconnect machinery and local media intent intact.
                 wsSend({ type: 'voice_join', channelId: currentVoiceChannelId }, origin);
                 broadcastVoiceStatus(origin);
               }

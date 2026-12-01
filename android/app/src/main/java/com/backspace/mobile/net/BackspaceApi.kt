@@ -8,6 +8,7 @@ import com.backspace.mobile.data.SpaceItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -20,6 +21,13 @@ import java.util.concurrent.TimeUnit
 object BackspaceApi {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val baseUrl = BuildConfig.BASE_URL.trimEnd('/')
+    private val avatarCache = android.util.LruCache<String, android.graphics.Bitmap>(64)
+
+    sealed class SpaceJoinResult {
+        data class Joined(val space: SpaceItem) : SpaceJoinResult()
+        data class RequestRequired(val spaceId: String) : SpaceJoinResult()
+        object RequestPending : SpaceJoinResult()
+    }
 
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -236,11 +244,115 @@ object BackspaceApi {
         executeForBody(request)
     }
 
-    suspend fun loadChatAvatar(avatar: String): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+    fun parseLocalInviteCode(rawInput: String): String {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) throw IOException("초대 코드 또는 링크를 입력해 주세요.")
+        val codePattern = Regex("[A-Za-z0-9_-]{1,128}")
+        if (trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) {
+            val parsed = trimmed.toHttpUrlOrNull() ?: throw IOException("올바른 초대 링크 형식이 아닙니다.")
+            val origin = baseUrl.toHttpUrl()
+            if (parsed.scheme != "https" || !parsed.host.equals(origin.host, ignoreCase = true) || parsed.port != origin.port) {
+                throw IOException("현재 연결된 서버의 초대 링크만 참가할 수 있습니다.")
+            }
+            val segs = parsed.pathSegments.filter { it.isNotEmpty() }
+            val code = if (segs.size == 2 && segs[0].equals("join", ignoreCase = true)) segs[1] else ""
+            if (!codePattern.matches(code)) throw IOException("유효한 스페이스 초대 링크가 아닙니다.")
+            return code
+        }
+        val normalized = trimmed.removePrefix("/").let {
+            if (it.startsWith("join/", ignoreCase = true)) it.substring(5).substringBefore('?').substringBefore('#') else it
+        }
+        if (!codePattern.matches(normalized)) throw IOException("유효한 초대 코드를 입력해 주세요.")
+        return normalized
+    }
+
+    suspend fun createSpace(
+        token: String,
+        name: String,
+        visibility: String = "private",
+        description: String? = null,
+    ): SpaceItem = withContext(Dispatchers.IO) {
+        val payload = JSONObject()
+            .put("name", name.trim())
+            .put("visibility", visibility)
+        description?.trim()?.takeIf { it.isNotEmpty() }?.let { payload.put("description", it) }
+        val req = Request.Builder()
+            .url(apiUrl("spaces").build())
+            .header("Authorization", "Bearer $token")
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+        val obj = JSONObject(executeForBody(req))
+        val id = obj.optStr("id") ?: throw IOException("스페이스 응답이 올바르지 않습니다")
+        SpaceItem(id = id, name = obj.optStr("name") ?: name.trim())
+    }
+
+    suspend fun joinSpace(token: String, rawInvite: String): SpaceJoinResult = withContext(Dispatchers.IO) {
+        val code = parseLocalInviteCode(rawInvite)
+        val body = JSONObject().put("inviteCode", code).toString().toRequestBody(jsonMediaType)
+        val req = Request.Builder()
+            .url(apiUrl("spaces", "join").build())
+            .header("Authorization", "Bearer $token")
+            .post(body)
+            .build()
+        httpClient.newCall(req).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            val obj = runCatching { JSONObject(text) }.getOrNull()
+            if (response.isSuccessful) {
+                val id = obj?.optStr("id") ?: throw IOException("스페이스 응답이 올바르지 않습니다")
+                return@withContext SpaceJoinResult.Joined(SpaceItem(id = id, name = obj.optStr("name") ?: id))
+            }
+            val errCode = obj?.optStr("code")
+            if (response.code == 403 && errCode == "join_request_required") {
+                val spaceId = obj.optJSONObject("details")?.optStr("spaceId")
+                if (!spaceId.isNullOrBlank()) return@withContext SpaceJoinResult.RequestRequired(spaceId)
+            }
+            if (response.code == 409 && errCode == "join_request_pending") {
+                return@withContext SpaceJoinResult.RequestPending
+            }
+            val msg = obj?.optStr("error") ?: obj?.optStr("message")
+            throw IOException(msg ?: "스페이스에 참가하지 못했습니다 (HTTP ${response.code})")
+        }
+    }
+
+    suspend fun requestJoinSpace(token: String, spaceId: String, message: String? = null): Unit = withContext(Dispatchers.IO) {
+        val payload = JSONObject()
+        message?.trim()?.takeIf { it.isNotEmpty() }?.let { payload.put("message", it) }
+        val req = Request.Builder()
+            .url(apiUrl("spaces", spaceId, "request-join").build())
+            .header("Authorization", "Bearer $token")
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+        executeForBody(req)
+    }
+
+    private fun resolveSafeAvatarUrl(avatar: String): okhttp3.HttpUrl? {
+        val trimmed = avatar.trim()
+        if (trimmed.isEmpty()) return null
         val origin = baseUrl.toHttpUrl()
-        val url = origin.resolve(avatar) ?: return@withContext null
+        val url = when {
+            trimmed.startsWith("/") || trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true) ->
+                origin.resolve(trimmed)
+            !trimmed.contains('/') && !trimmed.contains('\\') && !trimmed.contains("..") &&
+                !trimmed.contains('?') && !trimmed.contains('#') ->
+                apiUrl("uploads", trimmed).build()
+            else -> null
+        } ?: return null
         if (url.scheme != "https" || url.host != origin.host || url.port != origin.port ||
-            url.username.isNotEmpty() || url.password.isNotEmpty() || !url.encodedPath.startsWith("/api/uploads/")) return@withContext null
+            url.username.isNotEmpty() || url.password.isNotEmpty() || !url.encodedPath.startsWith("/api/uploads/")) return null
+        return url
+    }
+
+    fun getCachedAvatar(avatar: String?): android.graphics.Bitmap? {
+        val key = avatar?.let(::resolveSafeAvatarUrl)?.toString() ?: return null
+        return avatarCache.get(key)
+    }
+
+    fun clearAvatarCache() = avatarCache.evictAll()
+
+    suspend fun loadChatAvatar(avatar: String): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+        val url = resolveSafeAvatarUrl(avatar) ?: return@withContext null
+        val key = url.toString()
+        avatarCache.get(key)?.let { return@withContext it }
         val request = Request.Builder().url(url).build()
         httpClient.newBuilder().followRedirects(false).build().newCall(request).execute().use { response ->
             val body = response.body ?: return@withContext null
@@ -255,7 +367,9 @@ object BackspaceApi {
             while (maxOf(opts.outWidth, opts.outHeight) / opts.inSampleSize.coerceAtLeast(1) > 256) {
                 opts.inSampleSize = opts.inSampleSize.coerceAtLeast(1) * 2
             }
-            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.also { bitmap ->
+                avatarCache.put(key, bitmap)
+            }
         }
     }
 
@@ -271,11 +385,129 @@ object BackspaceApi {
         val req = Request.Builder().url(apiUrl("users", "@me", "change-password").build()).header("Authorization", "Bearer $token").post(body).build()
         JSONObject(executeForBody(req)).optStr("token") ?: throw IOException("토큰 응답이 올바르지 않습니다")
     }
+    suspend fun deleteAccount(token: String, username: String, password: String?): Unit = withContext(Dispatchers.IO) {
+        val payload = JSONObject().put("username", username)
+        if (!password.isNullOrEmpty()) payload.put("password", password)
+        val req = Request.Builder().url(apiUrl("users", "@me").build())
+            .header("Authorization", "Bearer $token")
+            .delete(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+        httpClient.newCall(req).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (response.isSuccessful) return@withContext
+            val obj = runCatching { JSONObject(text) }.getOrNull()
+            if (obj?.optStr("code") == "account_deletion_blocked_owned_spaces") {
+                val names = obj.optJSONArray("ownedSpaces")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optStr("name") }
+                }.orEmpty()
+                val suffix = if (names.isNotEmpty()) " (${names.joinToString(", ")})" else ""
+                throw IOException("소유 중인 스페이스를 먼저 이전하거나 삭제해야 계정을 삭제할 수 있어요$suffix.")
+            }
+            val msg = obj?.optStr("error") ?: obj?.optStr("message")
+            throw IOException(msg ?: "계정을 삭제하지 못했습니다 (HTTP ${response.code})")
+        }
+    }
+    suspend fun getInstanceInfo(): com.backspace.mobile.InstanceInfo = withContext(Dispatchers.IO) {
+        val o = JSONObject(executeForBody(Request.Builder().url(apiUrl("instance", "info").build()).get().build()))
+        com.backspace.mobile.InstanceInfo(
+            name = o.optStr("name") ?: "Backspace",
+            version = o.optStr("version").orEmpty(),
+            commit = o.optStr("commit"),
+            sourceCodeUrl = o.optStr("sourceCodeUrl"),
+            registrationOpen = o.optBoolean("registrationOpen", false),
+            federatedRegistrationOpen = o.optBoolean("federatedRegistrationOpen", false),
+            directoryConfigured = o.optBoolean("directoryConfigured", false),
+            directoryEnabled = o.optBoolean("directoryEnabled", false),
+        )
+    }
+    suspend fun getFederationRegistry(token: String): List<com.backspace.mobile.LinkedInstanceItem> = withContext(Dispatchers.IO) {
+        val o = JSONObject(executeForBody(Request.Builder().url(apiUrl("users", "@me", "federation-registry").build()).header("Authorization", "Bearer $token").get().build()))
+        val arr = o.optJSONArray("registry") ?: JSONArray()
+        (0 until arr.length()).mapNotNull { i ->
+            val e = arr.optJSONObject(i) ?: return@mapNotNull null
+            val origin = e.optStr("origin") ?: return@mapNotNull null
+            com.backspace.mobile.LinkedInstanceItem(
+                origin = origin,
+                label = e.optStr("label"),
+                username = e.optStr("username"),
+                status = e.optStr("status") ?: "unknown",
+            )
+        }
+    }
+    suspend fun getInstanceAdminSettings(token: String): com.backspace.mobile.InstanceAdminSettings = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(apiUrl("settings", "instance").build()).header("Authorization", "Bearer $token").get().build()
+        parseAdminSettings(JSONObject(executeForBody(req)))
+    }
+    suspend fun updateInstanceAdminSettings(token: String, payload: JSONObject): com.backspace.mobile.InstanceAdminSettings = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(apiUrl("settings", "instance").build())
+            .header("Authorization", "Bearer $token")
+            .patch(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+        parseAdminSettings(JSONObject(executeForBody(req)))
+    }
+    suspend fun getAdminStorageStats(token: String): com.backspace.mobile.AdminStorageStats = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(apiUrl("admin", "storage", "stats").build()).header("Authorization", "Bearer $token").get().build()
+        val o = JSONObject(executeForBody(req))
+        com.backspace.mobile.AdminStorageStats(
+            totalFiles = o.optInt("totalFiles", 0),
+            totalSize = o.optLong("totalSize", 0L),
+            orphanedFiles = o.optInt("orphanedFiles", 0),
+            orphanedSize = o.optLong("orphanedSize", 0L),
+            unlinkedAttachments = o.optInt("unlinkedAttachments", 0),
+            danglingAttachments = o.optInt("danglingAttachments", 0),
+            staleTusSessions = o.optInt("staleTusSessions", 0),
+        )
+    }
+    suspend fun getAdminUpdateStatus(token: String, refresh: Boolean = false): com.backspace.mobile.AdminUpdateStatus = withContext(Dispatchers.IO) {
+        val url = apiUrl("admin", "instance", "update-status").apply { if (refresh) addQueryParameter("refresh", "true") }.build()
+        val o = JSONObject(executeForBody(Request.Builder().url(url).header("Authorization", "Bearer $token").get().build()))
+        val current = o.optJSONObject("current")
+        val latest = o.optJSONObject("latest")
+        com.backspace.mobile.AdminUpdateStatus(
+            currentVersion = current?.optStr("version").orEmpty(),
+            currentCommit = current?.optStr("commit"),
+            latestVersion = latest?.optStr("version"),
+            state = o.optStr("state") ?: "unknown",
+            checkEnabled = o.optBoolean("checkEnabled", true),
+            reason = o.optStr("reason"),
+        )
+    }
+    suspend fun getAdminTelemetry(token: String): com.backspace.mobile.AdminTelemetryStatus = withContext(Dispatchers.IO) {
+        val o = JSONObject(executeForBody(Request.Builder().url(apiUrl("admin", "telemetry").build()).header("Authorization", "Bearer $token").get().build()))
+        com.backspace.mobile.AdminTelemetryStatus(
+            enabled = !o.isNull("enabled") && o.optBoolean("enabled", false),
+            lastDay = o.optStr("lastDay"),
+        )
+    }
+    suspend fun setAdminTelemetry(token: String, enabled: Boolean): com.backspace.mobile.AdminTelemetryStatus = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("enabled", enabled).toString().toRequestBody(jsonMediaType)
+        val o = JSONObject(executeForBody(Request.Builder().url(apiUrl("admin", "telemetry").build()).header("Authorization", "Bearer $token").put(body).build()))
+        com.backspace.mobile.AdminTelemetryStatus(
+            enabled = !o.isNull("enabled") && o.optBoolean("enabled", false),
+            lastDay = o.optStr("lastDay"),
+        )
+    }
+    private fun parseAdminSettings(o: JSONObject) = com.backspace.mobile.InstanceAdminSettings(
+        instanceName = o.optStr("instanceName") ?: "Backspace",
+        registrationOpen = o.optBoolean("registrationOpen", false),
+        federatedRegistrationOpen = o.optBoolean("federatedRegistrationOpen", false),
+        discoveryEnabled = o.optBoolean("discoveryEnabled", false),
+        directoryEnabled = o.optBoolean("directoryEnabled", false),
+        directoryBrowseEnabled = o.optBoolean("directoryBrowseEnabled", false),
+        supportCardEnabled = o.optBoolean("supportCardEnabled", true),
+        maxUploadSizeMb = o.optInt("maxUploadSizeMb", 10),
+        federationRelayEnabled = o.optBoolean("federationRelayEnabled", false),
+        federationRelayTtlDays = o.optInt("federationRelayTtlDays", 7),
+        defaultAutoRotateIntervalDays = o.optInt("defaultAutoRotateIntervalDays", 30),
+        autoAcceptPeering = o.optBoolean("autoAcceptPeering", false),
+    )
     private fun parseUserProfile(o: JSONObject) = com.backspace.mobile.UserProfile(
         o.optStr("username").orEmpty(), o.optStr("displayName").orEmpty(), o.optStr("bio").orEmpty(),
         o.optStr("status") ?: "online", o.optStr("customStatus").orEmpty(),
         o.optBoolean("discoverable", true), o.optBoolean("showActivity", true),
         o.optStr("homeInstance") != null && !o.optBoolean("federationHomeOrphaned", false),
+        avatar = o.optStr("avatar"),
+        isAdmin = o.optBoolean("isAdmin", false),
     )
 
     private fun apiUrl(vararg segs: String) = baseUrl.toHttpUrl().newBuilder().addPathSegment("api").apply { segs.forEach { addPathSegment(it) } }

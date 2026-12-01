@@ -18,6 +18,7 @@ import com.backspace.mobile.MainActivity
 import com.backspace.mobile.R
 import com.backspace.mobile.net.BackspaceApi
 import io.livekit.android.LiveKit
+import io.livekit.android.events.DisconnectReason
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.renderer.TextureViewRenderer
@@ -55,14 +56,20 @@ class VoiceSessionService : Service() {
 
     private lateinit var volumeStore: VoiceVolumeStore
 
+    private class WsAuthRejectedException(message: String) : IllegalStateException(message)
+
     private var sessionJob: Job? = null
     private var pingJob: Job? = null
+    private var wsReconnectJob: Job? = null
     private var roomEventsJob: Job? = null
     private var webSocket: WebSocket? = null
     private var room: Room? = null
     private var activeSessionId: Long = 0L
+    private var activeToken: String? = null
     private var activeChannelId: String? = null
     private var activeChannelName: String? = null
+    private var wsReadyForSession: Boolean = false
+    private var wsReconnectAttempt: Int = 0
     private var muted: Boolean = false
 
     private val remoteScreenVideoTracks = LinkedHashMap<String, RemoteVideoTrack>()
@@ -125,8 +132,11 @@ class VoiceSessionService : Service() {
         teardownSession(sendLeave = true)
         val sessionId = ++sessionCounter
         activeSessionId = sessionId
+        activeToken = token
         activeChannelId = channelId
         activeChannelName = channelName
+        wsReadyForSession = false
+        wsReconnectAttempt = 0
         muted = startMuted
 
         VoiceStateStore.update {
@@ -143,7 +153,7 @@ class VoiceSessionService : Service() {
 
         try {
             val lk = BackspaceApi.getLiveKitToken(token, channelId)
-            openAuthenticatedWebSocket(token, channelId)
+            openAuthenticatedWebSocket(token, channelId, sessionId)
 
             val lkRoom = LiveKit.create(applicationContext)
             room = lkRoom
@@ -161,7 +171,7 @@ class VoiceSessionService : Service() {
                 it.copy(
                     phase = VoicePhase.CONNECTED,
                     muted = startMuted,
-                    message = null,
+                    message = if (wsReadyForSession) null else WS_RECONNECTING_MESSAGE,
                 )
             }
             updateNotification(channelName, if (startMuted) "연결됨 · 음소거" else "연결됨 · 마이크 켜짐")
@@ -182,7 +192,7 @@ class VoiceSessionService : Service() {
         }
     }
 
-    private suspend fun openAuthenticatedWebSocket(token: String, channelId: String) {
+    private suspend fun openAuthenticatedWebSocket(token: String, channelId: String, sessionId: Long) {
         val readyDeferred = CompletableDeferred<Unit>()
         val request = Request.Builder().url(BackspaceApi.wsUrl()).build()
         val ws = BackspaceApi.httpClient.newWebSocket(request, object : WebSocketListener() {
@@ -202,13 +212,34 @@ class VoiceSessionService : Service() {
                         if (!readyDeferred.isCompleted) readyDeferred.complete(Unit)
                     }
 
+                    "voice_disconnected" -> {
+                        val disconnectedChannelId = json.optString("channelId")
+                        serviceScope.launch {
+                            if (activeSessionId == sessionId &&
+                                this@VoiceSessionService.webSocket === webSocket &&
+                                (disconnectedChannelId.isBlank() || disconnectedChannelId == activeChannelId)
+                            ) {
+                                handleServerVoiceDisconnected(sessionId)
+                            }
+                        }
+                    }
+
                     "error" -> {
                         val err = json.optString("message").ifBlank { json.optString("error", "WebSocket 인증 오류") }
                         if (!readyDeferred.isCompleted) {
-                            readyDeferred.completeExceptionally(IllegalStateException(err))
+                            val failure = if (isTerminalAuthError(err)) {
+                                WsAuthRejectedException(err)
+                            } else {
+                                IllegalStateException(err)
+                            }
+                            readyDeferred.completeExceptionally(failure)
                         }
                     }
                 }
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                runCatching { webSocket.close(1000, null) }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
@@ -216,9 +247,7 @@ class VoiceSessionService : Service() {
                     readyDeferred.completeExceptionally(t)
                 }
                 serviceScope.launch {
-                    if (this@VoiceSessionService.webSocket === webSocket) {
-                        VoiceStateStore.update { it.copy(wsReady = false, message = "WebSocket 연결 끊김") }
-                    }
+                    handleVoiceWebSocketLost(webSocket, sessionId, WS_RECONNECTING_MESSAGE)
                 }
             }
 
@@ -227,33 +256,162 @@ class VoiceSessionService : Service() {
                     readyDeferred.completeExceptionally(IllegalStateException("WebSocket 종료됨 ($code)"))
                 }
                 serviceScope.launch {
-                    if (this@VoiceSessionService.webSocket === webSocket) {
-                        VoiceStateStore.update { it.copy(wsReady = false) }
-                    }
+                    handleVoiceWebSocketLost(webSocket, sessionId, WS_RECONNECTING_MESSAGE)
                 }
             }
         })
+        val prevWs = webSocket
         webSocket = ws
+        if (prevWs != null && prevWs !== ws) {
+            runCatching { prevWs.close(1000, "replaced") }
+        }
 
-        withTimeout(10_000L) {
-            readyDeferred.await()
+        try {
+            withTimeout(10_000L) {
+                readyDeferred.await()
+            }
+        } catch (t: Throwable) {
+            if (webSocket === ws) {
+                webSocket = null
+            }
+            runCatching { ws.cancel() }
+            throw t
+        }
+
+        if (activeSessionId != sessionId || webSocket !== ws) {
+            runCatching { ws.close(1000, "stale") }
+            throw CancellationException("Voice session changed")
         }
 
         val joinMsg = JSONObject()
             .put("type", "voice_join")
             .put("channelId", channelId)
             .toString()
-        ws.send(joinMsg)
-        VoiceStateStore.update { it.copy(wsReady = true) }
+        if (!ws.send(joinMsg)) {
+            if (webSocket === ws) {
+                webSocket = null
+            }
+            runCatching { ws.cancel() }
+            throw IllegalStateException("voice_join 전송 실패")
+        }
+        wsReadyForSession = true
+        wsReconnectAttempt = 0
+        VoiceStateStore.update { current ->
+            if (current.sessionId != sessionId) current
+            else current.copy(
+                wsReady = true,
+                message = if (current.phase == VoicePhase.CONNECTED && current.message == WS_RECONNECTING_MESSAGE) null else current.message,
+            )
+        }
 
+        startWebSocketPingLoop(ws, sessionId)
+    }
+
+    private fun startWebSocketPingLoop(ws: WebSocket, sessionId: Long) {
         pingJob?.cancel()
         pingJob = serviceScope.launch {
             val pingPayload = JSONObject().put("type", "ping").toString()
-            while (isActive) {
+            while (isActive && activeSessionId == sessionId && webSocket === ws) {
                 delay(20_000L)
-                webSocket?.send(pingPayload)
+                if (activeSessionId != sessionId || webSocket !== ws) break
+                if (!runCatching { ws.send(pingPayload) }.getOrDefault(false)) {
+                    handleVoiceWebSocketLost(ws, sessionId, WS_RECONNECTING_MESSAGE)
+                    break
+                }
             }
         }
+    }
+
+    private fun handleVoiceWebSocketLost(lostWs: WebSocket, sessionId: Long, statusMessage: String?) {
+        if (activeSessionId != sessionId || webSocket !== lostWs) return
+        webSocket = null
+        pingJob?.cancel()
+        pingJob = null
+        val shouldRecover = wsReadyForSession
+        wsReadyForSession = false
+        VoiceStateStore.update { current ->
+            if (current.sessionId != sessionId) current
+            else current.copy(
+                wsReady = false,
+                message = if (current.phase == VoicePhase.CONNECTED && !statusMessage.isNullOrBlank()) statusMessage else current.message,
+            )
+        }
+        if (shouldRecover) {
+            scheduleWebSocketReconnect(sessionId, immediate = false)
+        }
+    }
+
+    private fun scheduleWebSocketReconnect(sessionId: Long, immediate: Boolean) {
+        if (activeSessionId != sessionId) return
+        val token = activeToken
+        val channelId = activeChannelId
+        if (token.isNullOrBlank() || channelId.isNullOrBlank()) return
+        if (wsReconnectJob?.isActive == true) {
+            if (!immediate) return
+            wsReconnectJob?.cancel()
+        }
+        wsReconnectJob = serviceScope.launch {
+            if (immediate) {
+                wsReconnectAttempt = 0
+            }
+            while (isActive && activeSessionId == sessionId && activeChannelId == channelId) {
+                val delayMs = if (immediate && wsReconnectAttempt == 0) 0L else nextWsReconnectDelayMs(wsReconnectAttempt)
+                if (delayMs > 0L) {
+                    delay(delayMs)
+                }
+                if (!isActive || activeSessionId != sessionId || activeChannelId != channelId) return@launch
+                wsReconnectAttempt++
+                try {
+                    openAuthenticatedWebSocket(token, channelId, sessionId)
+                    return@launch
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: WsAuthRejectedException) {
+                    handleServerVoiceDisconnected(sessionId)
+                    return@launch
+                } catch (_: Exception) {
+                    VoiceStateStore.update { current ->
+                        if (current.sessionId != sessionId) current
+                        else current.copy(
+                            wsReady = false,
+                            message = if (current.phase == VoicePhase.CONNECTED) WS_RECONNECTING_MESSAGE else current.message,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun ensureVoiceWebSocketSynced(sessionId: Long) {
+        if (activeSessionId != sessionId) return
+        val channelId = activeChannelId ?: return
+        val ws = webSocket
+        if (ws != null && wsReadyForSession) {
+            val joinMsg = JSONObject()
+                .put("type", "voice_join")
+                .put("channelId", channelId)
+                .toString()
+            if (!runCatching { ws.send(joinMsg) }.getOrDefault(false)) {
+                handleVoiceWebSocketLost(ws, sessionId, WS_RECONNECTING_MESSAGE)
+            }
+        } else {
+            scheduleWebSocketReconnect(sessionId, immediate = true)
+        }
+    }
+
+    private fun handleServerVoiceDisconnected(sessionId: Long) {
+        if (activeSessionId != sessionId) return
+        sessionJob?.cancel()
+        teardownSession(sendLeave = false)
+        VoiceStateStore.reset()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun isTerminalAuthError(message: String): Boolean {
+        return message.contains("Invalid token", ignoreCase = true) ||
+            message.contains("revoked", ignoreCase = true) ||
+            message.contains("deleted", ignoreCase = true)
     }
 
     private fun handleRoomEvent(lkRoom: Room, event: RoomEvent) {
@@ -261,7 +419,12 @@ class VoiceSessionService : Service() {
         when (event) {
             is RoomEvent.Connected -> {
                 refreshRoomState(lkRoom)
-                VoiceStateStore.update { it.copy(phase = VoicePhase.CONNECTED, message = null) }
+                VoiceStateStore.update {
+                    it.copy(
+                        phase = VoicePhase.CONNECTED,
+                        message = if (wsReadyForSession) null else WS_RECONNECTING_MESSAGE,
+                    )
+                }
                 updateNotification(activeChannelName.orEmpty(), if (muted) "연결됨 · 음소거" else "연결됨 · 마이크 켜짐")
             }
 
@@ -273,7 +436,13 @@ class VoiceSessionService : Service() {
             is RoomEvent.Reconnected -> {
                 appliedGainsByTrackSid.clear()
                 refreshRoomState(lkRoom)
-                VoiceStateStore.update { it.copy(phase = VoicePhase.CONNECTED, message = null) }
+                ensureVoiceWebSocketSynced(activeSessionId)
+                VoiceStateStore.update {
+                    it.copy(
+                        phase = VoicePhase.CONNECTED,
+                        message = if (wsReadyForSession) null else WS_RECONNECTING_MESSAGE,
+                    )
+                }
                 updateNotification(activeChannelName.orEmpty(), if (muted) "연결됨 · 음소거" else "연결됨 · 마이크 켜짐")
             }
 
@@ -321,7 +490,8 @@ class VoiceSessionService : Service() {
             }
 
             is RoomEvent.Disconnected -> {
-                teardownSession(sendLeave = true)
+                val sendLeave = event.reason != DisconnectReason.DUPLICATE_IDENTITY
+                teardownSession(sendLeave = sendLeave)
                 VoiceStateStore.reset()
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -715,6 +885,8 @@ class VoiceSessionService : Service() {
     }
 
     private fun teardownSession(sendLeave: Boolean) {
+        wsReconnectJob?.cancel()
+        wsReconnectJob = null
         pingJob?.cancel()
         pingJob = null
         roomEventsJob?.cancel()
@@ -747,8 +919,11 @@ class VoiceSessionService : Service() {
             runCatching { lkRoom.disconnect() }
             runCatching { lkRoom.release() }
         }
+        activeToken = null
         activeChannelId = null
         activeChannelName = null
+        wsReadyForSession = false
+        wsReconnectAttempt = 0
         muted = false
     }
 
@@ -815,6 +990,12 @@ class VoiceSessionService : Service() {
     companion object {
         private const val CHANNEL_ID = "backspace_voice_channel"
         private const val NOTIFICATION_ID = 1001
+        private const val WS_RECONNECTING_MESSAGE = "WebSocket 연결 끊김 · 재연결 중..."
+
+        private fun nextWsReconnectDelayMs(attempt: Int): Long {
+            val shift = attempt.coerceIn(0, 4)
+            return (1_000L shl shift).coerceAtMost(15_000L)
+        }
 
         private var sessionCounter: Long = 0L
         private var activeInstance: VoiceSessionService? = null

@@ -2,6 +2,7 @@ package com.backspace.mobile
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
@@ -15,10 +16,17 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import com.backspace.mobile.net.BackspaceApi
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 data class HomeFriend(val name: String, val username: String, val status: String?, val id: String, val unread: Boolean = false, val bio: String? = null, val avatar: String? = null)
@@ -31,6 +39,8 @@ class FriendHomePane(
     private var isLoading = false
     private var currentError: String? = null
     private var query = ""
+    private var renderVersion = 0
+    private val pendingAvatars = HashMap<String, Deferred<Bitmap?>>()
     private val countView = label("전체 0명 · 온라인 0명", 12f, TEAL_SOFT, singleLine = true)
     private val searchInput = EditText(context)
     private val clearButton = label("✕", 14f, TEXT_SECONDARY)
@@ -116,6 +126,12 @@ class FriendHomePane(
         updateList()
     }
 
+    override fun onDetachedFromWindow() {
+        renderVersion++
+        pendingAvatars.clear()
+        super.onDetachedFromWindow()
+    }
+
     private fun updateList() {
         val q = query.trim(); val qHandle = q.trimStart('@')
         val filtered = if (q.isEmpty()) allFriends else allFriends.filter { f ->
@@ -123,6 +139,7 @@ class FriendHomePane(
             f.name.contains(q, ignoreCase = true) || "@$h".contains(q, ignoreCase = true) || (qHandle.isNotEmpty() && h.contains(qHandle, ignoreCase = true))
         }
         sectionHeader.text = if (q.isEmpty()) "전체 친구 · ${filtered.size}명" else "검색 결과 · ${filtered.size}명 / 전체 ${allFriends.size}명"
+        renderVersion++
         listContainer.removeAllViews()
         if (filtered.isEmpty()) {
             if (!isLoading && currentError == null) listContainer.addView(buildEmptyCard(q))
@@ -135,12 +152,43 @@ class FriendHomePane(
         val meta = statusOf(friend.status); val rawHandle = friend.username.trim().trimStart('@')
         val handle = if (rawHandle.isNotEmpty()) "@$rawHandle" else ""
         val displayName = friend.name.trim().ifEmpty { handle.ifEmpty { "이름 없음" } }
+        val version = renderVersion
         val avatar = FrameLayout(context).apply {
             val tint = AVATAR_TINTS[(friend.username.hashCode() and 0x7FFFFFFF) % AVATAR_TINTS.size]
-            addView(label(initialsOf(friend.name, rawHandle), 15f, TEAL_SOFT, bold = true).apply {
-                gravity = Gravity.CENTER; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            val avatarCircle = FrameLayout(context).apply {
                 background = oval(tint, AVATAR_RING, 1)
-            }, FrameLayout.LayoutParams(dp(44), dp(44)))
+                clipToOutline = true
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                addView(label(initialsOf(friend.name, rawHandle), 15f, TEAL_SOFT, bold = true).apply {
+                    gravity = Gravity.CENTER
+                }, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                val avatarImage = ImageView(context).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    visibility = View.GONE
+                }
+                addView(avatarImage, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                val avatarPath = friend.avatar?.trim()?.takeIf { it.isNotEmpty() }
+                if (avatarPath != null) {
+                    val cached = BackspaceApi.getCachedAvatar(avatarPath)
+                    if (cached != null) {
+                        avatarImage.setImageBitmap(cached)
+                        avatarImage.visibility = View.VISIBLE
+                    } else {
+                        (context as? LifecycleOwner)?.lifecycleScope?.let { scope ->
+                            val deferred = pendingAvatars[avatarPath]?.takeIf { it.isActive }
+                                ?: scope.async { runCatching { BackspaceApi.loadChatAvatar(avatarPath) }.getOrNull() }
+                                    .also { job -> pendingAvatars[avatarPath] = job; job.invokeOnCompletion { if (pendingAvatars[avatarPath] === job) pendingAvatars.remove(avatarPath) } }
+                            scope.launch {
+                                val bitmap = deferred.await() ?: return@launch
+                                if (version != renderVersion || !avatarImage.isAttachedToWindow) return@launch
+                                avatarImage.setImageBitmap(bitmap)
+                                avatarImage.visibility = View.VISIBLE
+                            }
+                        }
+                    }
+                }
+            }
+            addView(avatarCircle, FrameLayout.LayoutParams(dp(44), dp(44)))
             addView(View(context).apply {
                 background = oval(meta.dot, CARD, 2); contentDescription = "상태: ${meta.label}"
             }, FrameLayout.LayoutParams(dp(14), dp(14), Gravity.BOTTOM or Gravity.END))

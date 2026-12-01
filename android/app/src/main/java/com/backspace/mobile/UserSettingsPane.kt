@@ -1,5 +1,7 @@
 package com.backspace.mobile
 
+import android.content.Intent
+import android.net.Uri
 import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -7,6 +9,7 @@ import android.text.*
 import android.view.*
 import android.widget.*
 import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.lifecycle.lifecycleScope
@@ -18,39 +21,77 @@ import org.json.JSONObject
 data class UserProfile(
     val username: String, val displayName: String, val bio: String, val status: String,
     val customStatus: String, val discoverable: Boolean, val showActivity: Boolean, val managedByHome: Boolean,
+    val avatar: String? = null, val isAdmin: Boolean = false,
 )
+
+data class InstanceInfo(
+    val name: String, val version: String, val commit: String?, val sourceCodeUrl: String?,
+    val registrationOpen: Boolean, val federatedRegistrationOpen: Boolean,
+    val directoryConfigured: Boolean, val directoryEnabled: Boolean,
+)
+
+data class LinkedInstanceItem(val origin: String, val label: String?, val username: String?, val status: String)
+
+data class InstanceAdminSettings(
+    val instanceName: String, val registrationOpen: Boolean, val federatedRegistrationOpen: Boolean,
+    val discoveryEnabled: Boolean, val directoryEnabled: Boolean, val directoryBrowseEnabled: Boolean,
+    val supportCardEnabled: Boolean, val maxUploadSizeMb: Int, val federationRelayEnabled: Boolean,
+    val federationRelayTtlDays: Int, val defaultAutoRotateIntervalDays: Int, val autoAcceptPeering: Boolean,
+)
+
+data class AdminStorageStats(
+    val totalFiles: Int, val totalSize: Long, val orphanedFiles: Int, val orphanedSize: Long,
+    val unlinkedAttachments: Int, val danglingAttachments: Int, val staleTusSessions: Int,
+)
+
+data class AdminUpdateStatus(
+    val currentVersion: String, val currentCommit: String?, val latestVersion: String?,
+    val state: String, val checkEnabled: Boolean, val reason: String?,
+)
+
+data class AdminTelemetryStatus(val enabled: Boolean, val lastDay: String?)
 
 internal class UserSettingsPane(
     private val act: AppCompatActivity, private val onSessionUpdated: (AuthSession) -> Unit,
     private val onLogout: () -> Unit, private val onNavigationChanged: () -> Unit,
 ) : LinearLayout(act) {
-    private enum class Mode { MENU, ACCOUNT, PRIVACY }
+    private enum class Mode { MENU, ACCOUNT, PRIVACY, CONNECTIONS, INSTANCE }
     private var mode = Mode.MENU; private var session: AuthSession? = null; private var profile: UserProfile? = null
     private var selectedStatus = "online"; private var statusDirty = false
-    private var saving = false; private var changingPw = false; private var privacyBusy = false; private var syncingPrivacy = false
-    private var loadReq = 0; private var saveReq = 0; private var pwReq = 0; private var privacyReq = 0
+    private var saving = false; private var changingPw = false; private var deletingAccount = false; private var privacyBusy = false; private var syncingPrivacy = false
+    private var loadReq = 0; private var saveReq = 0; private var pwReq = 0; private var deleteReq = 0; private var privacyReq = 0; private var connReq = 0
+    private var avatarJob: kotlinx.coroutines.Job? = null
     private val backCb = object : OnBackPressedCallback(false) { override fun handleOnBackPressed() = goBack() }
     private val titleView = txt("설정", 19f, C_TEXT, true); private val bannerText = txt("", 13f, C_MUTED)
     private val retryBtn = btn("다시 시도", C_SURF, C_TEXT) { loadProfile() }.apply { visibility = GONE }
     private val bannerBox = card().apply { visibility = GONE; addView(bannerText); addView(retryBtn, lpTop(8)) }
-    private val avatarView = txt("?", 16f, C_SOFT, true).apply { gravity = Gravity.CENTER; background = box(C_ACTIVE, 23, C_SOFT) }
+    private val avatarView = txt("?", 16f, C_SOFT, true).apply { gravity = Gravity.CENTER }
+    private val avatarImage = ImageView(act).apply { scaleType = ImageView.ScaleType.CENTER_CROP; visibility = GONE }
+    private val avatarBox = FrameLayout(act).apply { background = box(C_ACTIVE, 23, C_SOFT); clipToOutline = true; addView(avatarView, FrameLayout.LayoutParams(-1, -1)); addView(avatarImage, FrameLayout.LayoutParams(-1, -1)) }
     private val cardName = txt("", 16f, C_TEXT, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
     private val cardHandle = txt("", 13f, C_MUTED).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
     private val statusChip = txt("온라인", 11f, C_SOFT, true).apply { background = box(C_ACTIVE, 99, C_ACCENT); setPadding(dp(9), dp(4), dp(9), dp(4)) }
+    private val adminBadge = txt("관리자", 11f, C_SOFT, true).apply { background = box(C_ACTIVE, 99, C_SOFT); setPadding(dp(8), dp(3), dp(8), dp(3)); visibility = GONE }
     private val homeNotice = txt("연동된 홈 서버에서 프로필이 관리됩니다. 상태와 상태 메시지만 변경할 수 있어요.", 12f, C_SOFT).apply { background = box(C_ACTIVE, 12, C_ACCENT); setPadding(dp(12), dp(10), dp(12), dp(10)); visibility = GONE }
     private val displayNameInput = field("표시 이름 (최대 32자)", 32); private val bioInput = field("자신을 소개해 보세요...", 190, multiLine = true); private val customStatusInput = field("지금 무엇을 하고 있나요?", 128)
     private val statusButtons = LinkedHashMap<String, TextView>(); private val profileMsg = txt("", 12f, C_ERR).apply { visibility = GONE }
     private val saveProfileBtn = btn("변경 사항 저장", C_ACCENT, C_TEXT) { saveProfile() }
     private val curPwInput = field("현재 비밀번호", 128, pw = true); private val newPwInput = field("새 비밀번호 (최소 8자)", 128, pw = true); private val confirmPwInput = field("새 비밀번호 확인", 128, pw = true)
     private val pwMsg = txt("", 12f, C_ERR).apply { visibility = GONE }; private val changePwBtn = btn("비밀번호 변경", C_ACTIVE, C_TEXT, C_ACCENT) { submitPassword() }
+    private val deleteAccountBtn = btn("계정 삭제", C_DANGER, C_TEXT) { promptDeleteAccount() }
     private val discoverSwitch = purpleSwitch { togglePrivacy("discoverable", it) }; private val activitySwitch = purpleSwitch { togglePrivacy("showActivity", it) }
     private lateinit var passwordCard: LinearLayout
-    private val menuView: LinearLayout; private val accountView: LinearLayout; private val privacyView: LinearLayout; private val scroll: ScrollView
+    private lateinit var adminSection: LinearLayout
+    private val footerVersion = txt("", 11f, C_MUTED).apply { gravity = Gravity.CENTER }
+    private val connCurrentBox = LinearLayout(act).apply { orientation = VERTICAL }
+    private val connRegistryBox = LinearLayout(act).apply { orientation = VERTICAL }
+    private val instanceView = AdminInstanceSettingsView(act)
+    private val menuView: LinearLayout; private val accountView: LinearLayout; private val privacyView: LinearLayout; private val connectionsView: LinearLayout; private val scroll: ScrollView
 
     init {
         orientation = VERTICAL; background = box(C_CARD, 22); setPadding(dp(14), dp(14), dp(14), dp(10)); visibility = GONE
         act.onBackPressedDispatcher.addCallback(act, backCb)
-        menuView = buildMenuView(); accountView = buildAccountView(); privacyView = buildPrivacyView()
+        menuView = buildMenuView(); accountView = buildAccountView(); privacyView = buildPrivacyView(); connectionsView = buildConnectionsView()
         val top = LinearLayout(act).apply {
             orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             addView(btn("←", C_SURF, C_TEXT) { goBack() }.apply { contentDescription = "뒤로"; minWidth = dp(48) }, LayoutParams(-2, -2))
@@ -59,26 +100,34 @@ internal class UserSettingsPane(
         val body = LinearLayout(act).apply {
             orientation = VERTICAL; addView(bannerBox, lpTop(0, 10))
             addView(menuView, LayoutParams(-1, -2)); addView(accountView, LayoutParams(-1, -2)); addView(privacyView, LayoutParams(-1, -2))
+            addView(connectionsView, LayoutParams(-1, -2)); addView(instanceView, LayoutParams(-1, -2))
         }
         scroll = ScrollView(act).apply { addView(body, ViewGroup.LayoutParams(-1, -2)) }
         addView(top, LayoutParams(-1, -2).apply { bottomMargin = dp(10) }); addView(scroll, LayoutParams(-1, 0, 1f))
     }
 
     fun open(current: AuthSession) {
-        session = current; profile = null; mode = Mode.MENU; statusDirty = false; saving = false; changingPw = false; privacyBusy = false
+        session = current; profile = null; mode = Mode.MENU; statusDirty = false; saving = false; changingPw = false; deletingAccount = false; privacyBusy = false
+        adminSection.visibility = GONE; adminBadge.visibility = GONE; instanceView.reset()
         curPwInput.text.clear(); newPwInput.text.clear(); confirmPwInput.text.clear(); profileMsg.visibility = GONE; pwMsg.visibility = GONE
-        renderHeader(current.displayName, current.username, "online")
-        visibility = VISIBLE; backCb.isEnabled = true; onNavigationChanged(); renderMode(); syncEnabled(); loadProfile()
+        renderHeader(current.displayName, current.username, "online", null)
+        updateFooter(null)
+        visibility = VISIBLE; backCb.isEnabled = true; onNavigationChanged(); renderMode(); syncEnabled(); loadProfile(); loadFooterInfo()
     }
     fun close() {
-        loadReq++; saveReq++; pwReq++; privacyReq++; curPwInput.text.clear(); newPwInput.text.clear(); confirmPwInput.text.clear()
+        avatarJob?.cancel(); loadReq++; saveReq++; pwReq++; deleteReq++; privacyReq++; connReq++; instanceView.reset()
+        curPwInput.text.clear(); newPwInput.text.clear(); confirmPwInput.text.clear()
         session = null; profile = null; visibility = GONE; backCb.isEnabled = false; onNavigationChanged()
     }
     private fun goBack() = if (mode != Mode.MENU) { mode = Mode.MENU; renderMode() } else close()
     private fun renderMode() {
-        titleView.text = when (mode) { Mode.MENU -> "설정"; Mode.ACCOUNT -> "내 계정"; Mode.PRIVACY -> "개인정보 보호" }
+        if (mode == Mode.INSTANCE && profile?.isAdmin != true) mode = Mode.MENU
+        titleView.text = when (mode) { Mode.MENU -> "설정"; Mode.ACCOUNT -> "계정"; Mode.PRIVACY -> "개인정보 보호"; Mode.CONNECTIONS -> "연결"; Mode.INSTANCE -> "서버" }
         menuView.visibility = if (mode == Mode.MENU) VISIBLE else GONE; accountView.visibility = if (mode == Mode.ACCOUNT) VISIBLE else GONE
-        privacyView.visibility = if (mode == Mode.PRIVACY) VISIBLE else GONE; scroll.scrollTo(0, 0)
+        privacyView.visibility = if (mode == Mode.PRIVACY) VISIBLE else GONE
+        connectionsView.visibility = if (mode == Mode.CONNECTIONS) VISIBLE else GONE
+        instanceView.visibility = if (mode == Mode.INSTANCE) VISIBLE else GONE
+        scroll.scrollTo(0, 0)
     }
     private fun loadProfile() {
         val current = session ?: return; val req = ++loadReq
@@ -93,15 +142,37 @@ internal class UserSettingsPane(
         }
     }
     private fun bindProfile(p: UserProfile) {
-        profile = p; statusDirty = false; renderHeader(p.displayName.ifBlank { p.username }, p.username, p.status)
+        profile = p; statusDirty = false; renderHeader(p.displayName.ifBlank { p.username }, p.username, p.status, p.avatar)
+        adminSection.visibility = if (p.isAdmin) VISIBLE else GONE
+        adminBadge.visibility = if (p.isAdmin) VISIBLE else GONE
+        if (!p.isAdmin && mode == Mode.INSTANCE) { mode = Mode.MENU; renderMode() }
         displayNameInput.setText(p.displayName); bioInput.setText(p.bio); customStatusInput.setText(p.customStatus)
         selectedStatus = p.status.takeIf { it in STATUS_LABELS } ?: "online"; renderStatusPills()
         homeNotice.visibility = if (p.managedByHome) VISIBLE else GONE; passwordCard.visibility = if (p.managedByHome) GONE else VISIBLE
         syncingPrivacy = true; discoverSwitch.isChecked = p.discoverable; activitySwitch.isChecked = p.showActivity; syncingPrivacy = false; syncEnabled()
     }
-    private fun renderHeader(displayName: String, username: String, status: String) {
+    private fun renderHeader(displayName: String, username: String, status: String, avatar: String?) {
+        avatarJob?.cancel(); avatarImage.setImageDrawable(null); avatarImage.visibility = GONE
         avatarView.text = displayName.trim().ifEmpty { username }.take(2).uppercase().ifEmpty { "?" }
         cardName.text = displayName.ifBlank { username }; cardHandle.text = "@$username"; statusChip.text = STATUS_LABELS[status] ?: "오프라인"
+        val path = avatar?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        BackspaceApi.getCachedAvatar(path)?.let { avatarImage.setImageBitmap(it); avatarImage.visibility = VISIBLE; return }
+        avatarJob = act.lifecycleScope.launch {
+            val bmp = runCatching { BackspaceApi.loadChatAvatar(path) }.getOrNull() ?: return@launch
+            if (profile?.avatar?.trim() == path) { avatarImage.setImageBitmap(bmp); avatarImage.visibility = VISIBLE }
+        }
+    }
+    private fun loadFooterInfo() {
+        val req = loadReq
+        act.lifecycleScope.launch {
+            val info = runCatching { BackspaceApi.getInstanceInfo() }.getOrNull() ?: return@launch
+            if (req == loadReq && session != null) updateFooter(info)
+        }
+    }
+    private fun updateFooter(info: InstanceInfo?) {
+        val host = BuildConfig.BASE_URL.removePrefix("https://").removePrefix("http://").trimEnd('/')
+        val serverPart = info?.version?.takeIf { it.isNotBlank() }?.let { " · 서버 v$it" }.orEmpty()
+        footerVersion.text = "Backspace Android v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · $host$serverPart"
     }
     private fun saveProfile() {
         val current = session ?: return; val base = profile ?: return; val payload = JSONObject()
@@ -154,28 +225,122 @@ internal class UserSettingsPane(
             syncEnabled()
         }
     }
+    private fun promptDeleteAccount() {
+        val current = session ?: return; val p = profile ?: return
+        if (deletingAccount) return
+        val wrap = LinearLayout(act).apply { orientation = VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(4)) }
+        val confirmUser = field("확인용 아이디 입력 (@ 없이 ${p.username})", 64)
+        val confirmPw = field("비밀번호 입력", 128, pw = true)
+        wrap.addView(txt("계정을 삭제하면 되돌릴 수 없습니다. 계속하려면 아이디(${p.username})를 입력하세요.", 13f, C_MUTED))
+        wrap.addView(confirmUser, lpTop(10))
+        if (!p.managedByHome) wrap.addView(confirmPw, lpTop(8))
+        val errView = txt("", 12f, C_ERR).apply { visibility = GONE }
+        wrap.addView(errView, lpTop(8))
+        val dlg = AlertDialog.Builder(act)
+            .setTitle("계정 삭제")
+            .setView(wrap)
+            .setNegativeButton("취소", null)
+            .setPositiveButton("삭제", null)
+            .show()
+        val pos = dlg.getButton(AlertDialog.BUTTON_POSITIVE)
+        pos.setOnClickListener {
+            val typedUser = confirmUser.text.toString().trim()
+            val typedPw = confirmPw.text.toString()
+            if (typedUser != p.username) { errView.text = "아이디가 일치하지 않습니다."; errView.visibility = VISIBLE; return@setOnClickListener }
+            if (!p.managedByHome && typedPw.isEmpty()) { errView.text = "비밀번호를 입력해 주세요."; errView.visibility = VISIBLE; return@setOnClickListener }
+            errView.visibility = GONE; pos.isEnabled = false; deletingAccount = true; syncEnabled(); val req = ++deleteReq
+            act.lifecycleScope.launch {
+                val res = runCatching { BackspaceApi.deleteAccount(current.token, typedUser, if (p.managedByHome) null else typedPw) }
+                if (req != deleteReq || session?.token != current.token) return@launch
+                deletingAccount = false; syncEnabled()
+                res.onSuccess {
+                    dlg.dismiss()
+                    Toast.makeText(act, "계정이 삭제되었습니다.", Toast.LENGTH_SHORT).show()
+                    onLogout()
+                }.onFailure { err ->
+                    pos.isEnabled = true; errView.text = err.message ?: "계정을 삭제하지 못했습니다."; errView.visibility = VISIBLE
+                }
+            }
+        }
+    }
+    private fun openConnections() {
+        mode = Mode.CONNECTIONS; renderMode(); loadConnections()
+    }
+    private fun loadConnections() {
+        val current = session ?: return; val req = ++connReq
+        connCurrentBox.removeAllViews(); connCurrentBox.addView(txt("서버 정보를 불러오는 중...", 13f, C_MUTED))
+        connRegistryBox.removeAllViews(); connRegistryBox.addView(txt("연동 서버 목록을 불러오는 중...", 13f, C_MUTED))
+        act.lifecycleScope.launch {
+            val infoRes = runCatching { BackspaceApi.getInstanceInfo() }
+            val regRes = runCatching { BackspaceApi.getFederationRegistry(current.token) }
+            if (req != connReq || session?.token != current.token) return@launch
+            connCurrentBox.removeAllViews()
+            infoRes.onSuccess { info ->
+                val host = BuildConfig.BASE_URL.removePrefix("https://").removePrefix("http://").trimEnd('/')
+                connCurrentBox.addView(txt(info.name, 15f, C_TEXT, true))
+                connCurrentBox.addView(txt("$host · v${info.version.ifBlank { "?" }}${info.commit?.take(7)?.let { " ($it)" }.orEmpty()}", 12f, C_MUTED), lpTop(3))
+                val flags = listOf(
+                    "신규 가입: ${if (info.registrationOpen) "열림" else "닫힘"}",
+                    "연합 가입: ${if (info.federatedRegistrationOpen) "열림" else "닫힘"}",
+                    "디렉터리: ${if (info.directoryEnabled) "활성" else "비활성"}",
+                ).joinToString(" · ")
+                connCurrentBox.addView(txt(flags, 12f, C_SOFT), lpTop(6))
+                info.sourceCodeUrl?.takeIf { it.startsWith("https://") }?.let { url ->
+                    connCurrentBox.addView(btn("소스 코드 보기", C_ACTIVE, C_TEXT, C_ACCENT) {
+                        runCatching { act.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                    }, lpTop(10))
+                }
+            }.onFailure { connCurrentBox.addView(txt(it.message ?: "서버 정보를 불러오지 못했습니다.", 13f, C_ERR)) }
+            connRegistryBox.removeAllViews()
+            regRes.onSuccess { items ->
+                if (items.isEmpty()) {
+                    connRegistryBox.addView(txt("연동된 원격 서버가 없습니다.", 13f, C_MUTED))
+                } else {
+                    items.forEachIndexed { idx, item ->
+                        if (idx > 0) connRegistryBox.addView(View(act).apply { setBackgroundColor(C_BORDER) }, LayoutParams(-1, dp(1).coerceAtLeast(1)).apply { topMargin = dp(10); bottomMargin = dp(10) })
+                        connRegistryBox.addView(txt(item.label?.ifBlank { null } ?: item.origin, 14f, C_TEXT, true))
+                        val detail = listOfNotNull(item.origin, item.username?.let { "@$it" }, item.status).joinToString(" · ")
+                        connRegistryBox.addView(txt(detail, 12f, C_MUTED), lpTop(2))
+                    }
+                }
+            }.onFailure { connRegistryBox.addView(txt(it.message ?: "연동 서버 목록을 불러오지 못했습니다.", 13f, C_ERR)) }
+        }
+    }
     private fun syncEnabled() {
         val loaded = profile != null; val editable = loaded && profile?.managedByHome != true
         displayNameInput.isEnabled = editable && !saving; bioInput.isEnabled = editable && !saving; customStatusInput.isEnabled = loaded && !saving
         saveProfileBtn.isEnabled = loaded && !saving; saveProfileBtn.alpha = if (saveProfileBtn.isEnabled) 1f else 0.5f
         statusButtons.values.forEach { it.isEnabled = loaded && !saving }
         changePwBtn.isEnabled = editable && !changingPw; changePwBtn.alpha = if (changePwBtn.isEnabled) 1f else 0.5f
+        deleteAccountBtn.isEnabled = loaded && !deletingAccount; deleteAccountBtn.alpha = if (deleteAccountBtn.isEnabled) 1f else 0.5f
         discoverSwitch.isEnabled = loaded && !privacyBusy; activitySwitch.isEnabled = loaded && !privacyBusy
     }
     private fun buildMenuView() = LinearLayout(act).apply {
         orientation = VERTICAL
         addView(LinearLayout(act).apply {
             orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; background = box(C_SURF, 16, C_BORDER); setPadding(dp(14), dp(14), dp(14), dp(14))
-            addView(avatarView, LayoutParams(dp(46), dp(46)))
+            addView(avatarBox, LayoutParams(dp(46), dp(46)))
             addView(LinearLayout(act).apply { orientation = VERTICAL; addView(cardName); addView(cardHandle, lpTop(2)) }, LayoutParams(0, -2, 1f).apply { marginStart = dp(12); marginEnd = dp(8) })
+            addView(adminBadge, LayoutParams(-2, -2).apply { marginEnd = dp(6) })
             addView(statusChip, LayoutParams(-2, -2))
         }, LayoutParams(-1, -2))
         addView(txt("사용자 설정", 12f, C_MUTED, true), lpTop(16, 6))
-        addView(navRow("내 계정", "프로필, 상태, 비밀번호 관리") { mode = Mode.ACCOUNT; renderMode() }, lpTop(0, 8))
-        addView(navRow("개인정보 보호", "프로필 검색, 활동 상태 공유") { mode = Mode.PRIVACY; renderMode() }, lpTop(0, 14))
+        addView(navRow("계정", "프로필, 상태, 비밀번호, 계정 삭제") { mode = Mode.ACCOUNT; renderMode() }, lpTop(0, 8))
+        addView(navRow("개인정보 보호", "프로필 검색, 활동 상태 공유") { mode = Mode.PRIVACY; renderMode() }, lpTop(0, 8))
+        addView(txt("앱 설정", 12f, C_MUTED, true), lpTop(10, 6))
+        addView(navRow("연결", "현재 서버 정보 및 연동된 서버 목록") { openConnections() }, lpTop(0, 8))
+        adminSection = LinearLayout(act).apply {
+            orientation = VERTICAL; visibility = GONE
+            addView(txt("관리", 12f, C_MUTED, true), lpTop(10, 6))
+            addView(navRow("서버", "일반, 가입, 연합, 저장 공간, 업데이트, 사용 통계") {
+                val current = session ?: return@navRow
+                if (profile?.isAdmin != true) return@navRow
+                mode = Mode.INSTANCE; renderMode(); instanceView.load(current.token)
+            }, lpTop(0, 8))
+        }
+        addView(adminSection, LayoutParams(-1, -2))
         addView(btn("로그아웃", C_DANGER, C_TEXT) { onLogout() }, lpTop(4, 14))
-        val host = BuildConfig.BASE_URL.removePrefix("https://").removePrefix("http://").trimEnd('/')
-        addView(txt("Backspace Android v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · $host", 11f, C_MUTED).apply { gravity = Gravity.CENTER }, lpTop(2, 8))
+        addView(footerVersion, lpTop(2, 8))
     }
     private fun buildAccountView() = LinearLayout(act).apply {
         orientation = VERTICAL; addView(homeNotice, lpTop(0, 10)); addView(txt("프로필 및 상태", 12f, C_MUTED, true), lpTop(2, 6))
@@ -195,11 +360,23 @@ internal class UserSettingsPane(
             addView(newPwInput, lpTop(0, 8)); addView(confirmPwInput, lpTop(0, 8)); addView(pwMsg, lpTop(0, 8)); addView(changePwBtn, lpTop(2))
         }
         addView(passwordCard, lpTop(0, 12))
+        addView(card().apply {
+            addView(txt("계정 삭제", 14f, C_ERR, true))
+            addView(txt("계정을 영구적으로 삭제합니다. 소유 중인 스페이스가 있으면 먼저 이전하거나 삭제해야 해요.", 12f, C_MUTED), lpTop(4, 10))
+            addView(deleteAccountBtn, lpTop(2))
+        }, lpTop(0, 12))
     }
     private fun buildPrivacyView() = card().apply {
         addView(toggleRow("다른 사람이 내 프로필을 찾을 수 있도록 허용", "켜면 '사용자 찾기'에 내 프로필이 표시돼요.", discoverSwitch))
         addView(View(act).apply { setBackgroundColor(C_BORDER) }, LayoutParams(-1, dp(1).coerceAtLeast(1)).apply { topMargin = dp(12); bottomMargin = dp(12) })
         addView(toggleRow("활동 상태 공유", "현재 활동 상태를 다른 사람에게 표시해요.", activitySwitch))
+    }
+    private fun buildConnectionsView() = LinearLayout(act).apply {
+        orientation = VERTICAL
+        addView(txt("현재 서버", 12f, C_MUTED, true), lpTop(2, 6))
+        addView(card().apply { addView(connCurrentBox, LayoutParams(-1, -2)) }, lpTop(0, 12))
+        addView(txt("연동된 서버", 12f, C_MUTED, true), lpTop(4, 6))
+        addView(card().apply { addView(connRegistryBox, LayoutParams(-1, -2)) }, lpTop(0, 12))
     }
     private fun renderStatusPills() = statusButtons.forEach { (key, v) ->
         val on = key == selectedStatus; v.isSelected = on; v.contentDescription = if (on) "${STATUS_LABELS[key]}, 선택됨" else STATUS_LABELS[key]

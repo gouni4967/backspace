@@ -219,4 +219,47 @@ describe('voice reconnect grace', () => {
     connectionManager.removeConnection(newWs);
     connectionManager.destroyRoom('grace-dm-rebind-room');
   });
+
+  it('ignores voice_leave from a displaced socket while another socket owns voice', () => {
+    const displacedWs = socket();
+    const activeWs = socket();
+    joinSpace('grace-displaced-user', 'grace-displaced-room', activeWs);
+    connectionManager.addConnection('grace-displaced-user', displacedWs);
+    const sendSpy = vi.spyOn(connectionManager, 'sendToSpace');
+
+    handleClientEvent(
+      { type: 'voice_leave' },
+      'grace-displaced-user',
+      'grace-displaced-user',
+      displacedWs,
+      false,
+    );
+
+    expect(connectionManager.getUserRoom('grace-displaced-user')?.roomId).toBe('grace-displaced-room');
+    expect(connectionManager.getVoiceWs('grace-displaced-user')).toBe(activeWs);
+    expect(sendSpy).not.toHaveBeenCalled();
+    connectionManager.clearVoiceWs('grace-displaced-user');
+    connectionManager.removeConnection(activeWs);
+    connectionManager.removeConnection(displacedWs);
+    connectionManager.destroyRoom('grace-displaced-room');
+  });
+
+  it('still allows voice_leave during reconnect grace when no socket owns voice', () => {
+    const oldWs = socket();
+    const newWs = socket();
+    joinSpace('grace-leave-user', 'grace-leave-room', oldWs);
+
+    close(oldWs);
+    connectionManager.addConnection('grace-leave-user', newWs);
+    handleClientEvent(
+      { type: 'voice_leave' },
+      'grace-leave-user',
+      'grace-leave-user',
+      newWs,
+      false,
+    );
+
+    expect(connectionManager.getUserRoom('grace-leave-user')).toBeNull();
+    connectionManager.removeConnection(newWs);
+  });
 });

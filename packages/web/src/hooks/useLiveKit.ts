@@ -1078,11 +1078,13 @@ export function useLiveKit() {
         resume.clear();
         // The SDK emits Disconnected before rejecting an initial connect.
         // Keep that attempt current so its catch can report the failure.
+        const wasRegistered = !isDm && !initialConnectPending && connectedChannelRef.current === storedId;
         if (!initialConnectPending) _connectGeneration++;
         AudioManager.getInstance().releaseInputStream();
         SpeakingDetector.getInstance().clear();
         setConnectionState(ConnectionState.Disconnected);
         setIsConnecting(false);
+        connectedChannelRef.current = null;
         setConnectedChannelId(null);
         roomRef.current = null; _activeRoom = null; setIsConnected(false); setRoom(null);
         // Batch participants + connected into one setState to prevent SoundController
@@ -1091,6 +1093,18 @@ export function useLiveKit() {
         useVoiceStore.getState().setSpeakingParticipants(new Set());
         useVoiceStore.setState({ participants: [], isLiveKitConnected: false });
         useVoiceStore.getState().setVoiceConnectionStatus('disconnected');
+
+        // Release server room occupancy when LiveKit drops unexpectedly while
+        // the app WS remains open, so other users do not see a ghost occupant.
+        // Never send voice_leave on DUPLICATE_IDENTITY (another session now
+        // owns the room) or CLIENT_INITIATED (caller already handled leave).
+        if (
+          wasRegistered
+          && reason !== DisconnectReason.CLIENT_INITIATED
+          && reason !== DisconnectReason.DUPLICATE_IDENTITY
+        ) {
+          wsSend({ type: 'voice_leave' }, getChannelOrigin(channelId));
+        }
 
         // Semantic terminal reasons must never auto-retry. An exhausted network
         // reconnect keeps voice intent so VoiceControls can offer a user retry.

@@ -407,8 +407,10 @@ class MainActivity : AppCompatActivity() {
             setImageResource(R.mipmap.ic_backspace)
             contentDescription = "Backspace 친구 홈"
             isFocusable = true
+            background = roundedBg(COLOR_SURFACE, 15)
+            clipToOutline = true
             setOnClickListener { showFriendHome() }
-            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+            scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
         }
         val spacesScroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
@@ -494,21 +496,49 @@ class MainActivity : AppCompatActivity() {
 
         val body = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val homeTile = android.widget.FrameLayout(this).apply {
-            addView(spacesHeader, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+            addView(spacesHeader, android.widget.FrameLayout.LayoutParams(dp(46), dp(46), Gravity.CENTER))
             homeUnreadDot = View(this@MainActivity).apply {
                 visibility = View.GONE
                 background = roundedBg(COLOR_ACCENT, 8)
             }
             addView(homeUnreadDot, android.widget.FrameLayout.LayoutParams(dp(9), dp(9), Gravity.END or Gravity.TOP))
         }
+        val homeDivider = View(this).apply {
+            background = roundedBg(COLOR_RAIL_DIVIDER, 1)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val addSpaceBtn = TextView(this).apply {
+            text = "+"
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 24f)
+            setTextColor(Color.parseColor("#C4B5FD"))
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(Color.parseColor("#33C4B5FD")),
+                roundedBg(COLOR_SURFACE, 15).apply { setStroke(dp(1), Color.parseColor("#343440")) },
+                roundedBg(Color.WHITE, 15),
+            )
+            isClickable = true
+            isFocusable = true
+            contentDescription = "스페이스 추가"
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = Button::class.java.name
+                }
+            }
+            setOnClickListener { openSpaceActionDialog() }
+        }
         val rail = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBg(COLOR_BG, 16)
-            setPadding(dp(6), dp(12), dp(6), dp(6))
-            spacesScroll.setPadding(0, 0, 0, dp(68))
+            setPadding(dp(6), dp(12), dp(6), dp(66))
+            spacesScroll.setPadding(0, 0, 0, dp(8))
             spacesScroll.clipToPadding = false
-            addView(homeTile, LinearLayout.LayoutParams(MATCH, dp(42)).apply { bottomMargin = dp(12) })
+            addView(homeTile, LinearLayout.LayoutParams(MATCH, dp(46)))
+            addView(homeDivider, LinearLayout.LayoutParams(dp(28), dp(1).coerceAtLeast(1)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(8); bottomMargin = dp(10) })
             addView(spacesScroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
+            addView(addSpaceBtn, LinearLayout.LayoutParams(dp(46), dp(46)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(8) })
         }
         val channelPane = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -632,7 +662,62 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun loadSpaces() {
+    private fun openSpaceActionDialog() {
+        val current = session ?: return
+        lateinit var dialog: SpaceActionDialog
+        dialog = SpaceActionDialog(
+            context = this,
+            onCreate = { name, visibility, description ->
+                dialog.setBusy(true)
+                lifecycleScope.launch {
+                    val res = runCatching { BackspaceApi.createSpace(current.token, name, visibility, description) }
+                    if (!dialog.isShowing || session?.token != current.token) return@launch
+                    dialog.setBusy(false)
+                    res.onSuccess { created ->
+                        dialog.dismiss()
+                        loadSpaces(preferredSpaceId = created.id, openSelectedSpace = true)
+                        android.widget.Toast.makeText(this@MainActivity, "'${created.name}' 스페이스를 만들었습니다", android.widget.Toast.LENGTH_SHORT).show()
+                    }.onFailure { dialog.showError(it.message ?: "스페이스를 만들지 못했습니다") }
+                }
+            },
+            onJoin = { rawInvite ->
+                dialog.setBusy(true)
+                lifecycleScope.launch {
+                    val res = runCatching { BackspaceApi.joinSpace(current.token, rawInvite) }
+                    if (!dialog.isShowing || session?.token != current.token) return@launch
+                    dialog.setBusy(false)
+                    res.onSuccess { outcome ->
+                        when (outcome) {
+                            is BackspaceApi.SpaceJoinResult.Joined -> {
+                                dialog.dismiss()
+                                loadSpaces(preferredSpaceId = outcome.space.id, openSelectedSpace = true)
+                                android.widget.Toast.makeText(this@MainActivity, "'${outcome.space.name}' 스페이스에 참가했습니다", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                            is BackspaceApi.SpaceJoinResult.RequestRequired -> dialog.showJoinRequestForm(outcome.spaceId)
+                            BackspaceApi.SpaceJoinResult.RequestPending -> dialog.showInfo("이미 참가 신청을 보냈습니다. 관리자 승인을 기다려 주세요.")
+                        }
+                    }.onFailure { dialog.showError(it.message ?: "스페이스에 참가하지 못했습니다") }
+                }
+            },
+            onRequestJoin = { spaceId, message ->
+                dialog.setBusy(true)
+                lifecycleScope.launch {
+                    val res = runCatching { BackspaceApi.requestJoinSpace(current.token, spaceId, message) }
+                    if (!dialog.isShowing || session?.token != current.token) return@launch
+                    dialog.setBusy(false)
+                    res.onSuccess {
+                        dialog.dismiss()
+                        android.widget.Toast.makeText(this@MainActivity, "참가 신청을 보냈습니다", android.widget.Toast.LENGTH_SHORT).show()
+                    }.onFailure { dialog.showError(it.message ?: "참가 신청을 보내지 못했습니다") }
+                }
+            },
+        )
+        dialog.show()
+    }
+
+    private fun loadSpaces() = loadSpaces(preferredSpaceId = null, openSelectedSpace = false)
+
+    private fun loadSpaces(preferredSpaceId: String?, openSelectedSpace: Boolean) {
         val current = session ?: return; val reqId = ++spacesReqId
         statusBannerText.text = "스페이스 불러오는 중..."
         lifecycleScope.launch {
@@ -640,10 +725,13 @@ class MainActivity : AppCompatActivity() {
                 .onSuccess { list ->
                     if (reqId != spacesReqId || session?.token != current.token) return@onSuccess
                     spaces = list
-                    if (selectedSpaceId == null || list.none { it.id == selectedSpaceId }) {
+                    if (preferredSpaceId != null && list.any { it.id == preferredSpaceId }) {
+                        selectedSpaceId = preferredSpaceId
+                    } else if (selectedSpaceId == null || list.none { it.id == selectedSpaceId }) {
                         selectedSpaceId = list.firstOrNull()?.id
                     }
                     renderSpaces()
+                    if (openSelectedSpace && selectedSpaceId != null) showChannelNavigation()
                     val spaceId = selectedSpaceId
                     if (spaceId != null) {
                         loadVoiceChannels(spaceId)
@@ -1079,6 +1167,7 @@ class MainActivity : AppCompatActivity() {
         refreshHomeBadges()
         VoiceSessionService.leave(this)
         sessionStore.clear()
+        BackspaceApi.clearAvatarCache()
         VoiceVolumeStore(this).clearAll()
         session = null
         spaces = emptyList()
@@ -1122,5 +1211,6 @@ class MainActivity : AppCompatActivity() {
         val COLOR_DANGER = Color.parseColor("#C93B4B")
         val COLOR_TEXT = Color.parseColor("#EFEFEF")
         val COLOR_MUTED = Color.parseColor("#A0A0AA")
+        val COLOR_RAIL_DIVIDER = Color.parseColor("#3E3E4B")
     }
 }
