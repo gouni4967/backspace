@@ -49,21 +49,34 @@ internal fun buildTextChannelRow(ctx: Context, ch: ChannelItem, onOpen: () -> Un
 
 internal class TextChatPane(private val act: AppCompatActivity, private val listPane: View,
     private val onSpaceJoined: () -> Unit,
+    private val onNavigationChanged: () -> Unit,
 ) : LinearLayout(act) {
     var spaceId: String? = null; private var token: String? = null; private var ch: ChannelItem? = null
     private var msgs: List<MessageItem> = emptyList(); private var sending = false; private var loadReq = 0; private var sendReq = 0
     private val fmt = java.text.SimpleDateFormat("MM/dd HH:mm", Locale.KOREA)
     private val backCb = object : androidx.activity.OnBackPressedCallback(false) { override fun handleOnBackPressed() { close() } }
-    private val title = act.label("", 17f, C_TEXT, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }; private val topic = act.label("", 12f, C_MUTED).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; visibility = GONE }
+    private var dmProfile: HomeFriend? = null
+    private var avatarRequest: kotlinx.coroutines.Job? = null
+    private val avatarInitial = act.label("", 18f, C_TEXT, true).apply { gravity = Gravity.CENTER }
+    private val avatarImage = android.widget.ImageView(act).apply { scaleType = android.widget.ImageView.ScaleType.CENTER_CROP; visibility = GONE }
+    private val avatarBadge = android.widget.FrameLayout(act).apply {
+        background = act.box(0xFF3B3165.toInt(), 16)
+        clipToOutline = true
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        addView(avatarInitial, android.widget.FrameLayout.LayoutParams(-1, -1))
+        addView(avatarImage, android.widget.FrameLayout.LayoutParams(-1, -1))
+    }
+    private val title = act.label("", 21f, C_TEXT, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }; private val topic = act.label("", 12f, C_MUTED).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; visibility = GONE }
     private val status = act.label("", 12f, C_MUTED).apply { setPadding(0, act.dp(4), 0, act.dp(4)); visibility = GONE }; private val readOnly = act.label("이 채널에서는 메시지를 보낼 수 없습니다", 12f, C_MUTED).apply { gravity = Gravity.CENTER; background = act.box(C_SURF, 10); setPadding(act.dp(12), act.dp(10), act.dp(12), act.dp(10)); visibility = GONE }
     private val list = LinearLayout(act).apply { orientation = VERTICAL }; private val scroll = ScrollView(act).apply { addView(list, ViewGroup.LayoutParams(-1, -2)) }
-    private val input = EditText(act).apply { setTextColor(C_TEXT); setHintTextColor(C_MUTED); background = act.box(C_SURF, 12); setPadding(act.dp(12), act.dp(10), act.dp(12), act.dp(10)); maxLines = 4 }
+    private val input = EditText(act).apply { textSize = 17f; setTextColor(C_TEXT); setHintTextColor(C_MUTED); background = act.box(C_SURF, 12); setPadding(act.dp(12), act.dp(10), act.dp(12), act.dp(10)); maxLines = 4 }
     private val sendBtn = act.actionBtn("전송", 0xFF7C6CF6.toInt()) { send() }; private val composer = LinearLayout(act).apply { orientation = HORIZONTAL; gravity = Gravity.BOTTOM; addView(input, LayoutParams(0, -2, 1f)); addView(sendBtn, LayoutParams(-2, -2).apply { marginStart = act.dp(8) }) }
     init {
         orientation = VERTICAL; background = act.box(0xFF1A1A23.toInt(), 22); setPadding(act.dp(14), act.dp(14), act.dp(14), act.dp(6)); visibility = GONE
         act.onBackPressedDispatcher.addCallback(act, backCb)
         val top = LinearLayout(act).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            addView(act.actionBtn("←", C_SURF) { close() }.apply { contentDescription = "채널 목록" }, LayoutParams(-2, -2))
+            addView(act.actionBtn("←", C_SURF) { close() }.apply { contentDescription = "뒤로" }, LayoutParams(-2, -2))
+            addView(avatarBadge, LayoutParams(act.dp(46), act.dp(46)).apply { marginStart = act.dp(8) })
             addView(LinearLayout(act).apply { orientation = VERTICAL; addView(title); addView(topic) }, LayoutParams(0, -2, 1f).apply { marginStart = act.dp(8); marginEnd = act.dp(8) })
             addView(act.actionBtn("새로고침", C_SURF) { load() }, LayoutParams(-2, -2))
         }
@@ -72,20 +85,40 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
     }
     fun currentId(): String? = ch?.id
     fun sync(auth: String, updated: ChannelItem) { token = auth; ch = updated; syncChrome(updated) }
-    fun close() { afterRead = null; loadReq++; sendReq++; token = null; spaceId = null; ch = null; msgs = emptyList(); sending = false; input.text.clear(); visibility = GONE; listPane.visibility = VISIBLE; backCb.isEnabled = false }
+    fun close() { avatarRequest?.cancel(); dmProfile = null; afterRead = null; loadReq++; sendReq++; token = null; spaceId = null; ch = null; msgs = emptyList(); sending = false; input.text.clear(); visibility = GONE; listPane.visibility = VISIBLE; backCb.isEnabled = false; onNavigationChanged() }
     private var afterRead: ((String, String) -> Unit)? = null
 
     fun refreshDm(id: String) {
         if (visibility == VISIBLE && ch?.id == id && ch?.type == "dm") load()
     }
 
-    fun open(auth: String, sid: String?, target: ChannelItem, onRead: ((String, String) -> Unit)? = null) {
+    fun open(auth: String, sid: String?, target: ChannelItem, profile: HomeFriend? = null, onRead: ((String, String) -> Unit)? = null) {
         afterRead = onRead
+        dmProfile = profile
+        showConversationAvatar(target, profile)
         if (ch?.id != target.id) { input.text.clear(); msgs = emptyList() }
-        token = auth; spaceId = sid; ch = target; sending = false; sendReq++; listPane.visibility = GONE; visibility = VISIBLE; backCb.isEnabled = true; syncChrome(target); load()
+        token = auth; spaceId = sid; ch = target; sending = false; sendReq++; listPane.visibility = GONE; visibility = VISIBLE; backCb.isEnabled = true; onNavigationChanged(); syncChrome(target); load()
     }
+    private fun showConversationAvatar(target: ChannelItem, profile: HomeFriend?) {
+        avatarRequest?.cancel()
+        avatarImage.setImageDrawable(null)
+        avatarImage.visibility = GONE
+        avatarInitial.text = when {
+            profile != null -> profile.name.trim().take(2).ifBlank { "?" }
+            target.isText -> "#"
+            else -> "음성"
+        }
+        val avatar = profile?.avatar ?: return
+        avatarRequest = act.lifecycleScope.launch {
+            val image = runCatching { BackspaceApi.loadChatAvatar(avatar) }.getOrNull() ?: return@launch
+            if (ch?.id != target.id) return@launch
+            avatarImage.setImageBitmap(image)
+            avatarImage.visibility = VISIBLE
+        }
+    }
+
     private fun syncChrome(c: ChannelItem) {
-        title.text = if (c.type == "dm") c.name else if (c.isText) "# ${c.name}" else "${c.name} · 채팅"; topic.text = c.topic.orEmpty(); topic.visibility = if (c.topic.isNullOrBlank()) GONE else VISIBLE; input.hint = "${c.name}에 메시지 입력"
+        title.text = if (c.type == "dm") c.name else if (c.isText) "# ${c.name}" else "${c.name} · 채팅"; topic.text = if (c.type == "dm") dmProfile?.bio.orEmpty() else c.topic.orEmpty(); topic.visibility = if (topic.text.isBlank()) GONE else VISIBLE; input.hint = "${c.name}에 메시지 입력"
         val canSend = c.can(ChannelItem.SEND); composer.visibility = if (canSend) VISIBLE else GONE; readOnly.visibility = if (canSend) GONE else VISIBLE
         sendBtn.isEnabled = !sending; sendBtn.text = if (sending) "전송 중" else "전송"
     }
@@ -164,7 +197,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         if (empty != null) { list.addView(act.label(empty, 13f, C_MUTED).apply { setPadding(act.dp(6), act.dp(14), act.dp(6), act.dp(6)) }); if (error != null) list.addView(act.actionBtn("다시 시도", C_SURF) { load() }, LayoutParams(-2, -2).apply { topMargin = act.dp(8) }); return }
         msgs.forEach { m ->
             val t = if (m.createdAt > 0L) fmt.format(Date(m.createdAt)) else ""
-            val meta = act.label(buildString { append(m.authorName); if (t.isNotEmpty()) append(" · $t"); if (m.edited) append(" · 수정됨") }, 12f, 0xFFC4B5FD.toInt(), true)
+            val meta = act.label(buildString { append(m.authorName); if (t.isNotEmpty()) append(" · $t"); if (m.edited) append(" · 수정됨") }, 14f, 0xFFC4B5FD.toInt(), true)
             val invite = if (m.type == "system") parseInvite(m.content) else null
             val text = when {
                 invite != null -> invite.name.ifBlank { "스페이스 초대" }
@@ -177,7 +210,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                 background = act.box(0xFF13131A.toInt(), 12)
                 setPadding(act.dp(12), act.dp(9), act.dp(12), act.dp(9))
                 addView(meta)
-                if (text.isNotEmpty()) addView(act.label(text, 14f, C_TEXT).apply {
+                if (text.isNotEmpty()) addView(act.label(text, 17f, C_TEXT).apply {
                     setPadding(0, act.dp(4), 0, 0)
                     if (invite == null) configureMessageLinks(this)
                 })

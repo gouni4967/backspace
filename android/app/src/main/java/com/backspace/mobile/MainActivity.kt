@@ -237,6 +237,7 @@ class MainActivity : AppCompatActivity() {
             result.onSuccess { id ->
                 dmChat.open(current.token, null,
                     ChannelItem(id = id, name = friend.name, type = "dm", myPermissions = "1"),
+                    profile = friend,
                     onRead = { channelId, messageId -> dmConnection.ack(channelId, messageId) },
                 )
             }.onFailure {
@@ -466,7 +467,12 @@ class MainActivity : AppCompatActivity() {
             addView(spaceActions, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
             addView(channelsScroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
         }
-        val chat = TextChatPane(this, channelPane, ::loadSpaces).also { chatPane = it }
+        val navigationLayer = android.widget.FrameLayout(this)
+        fun updateNavigation() {
+            val chatVisible = chatPane?.visibility == View.VISIBLE || (::dmChat.isInitialized && dmChat.visibility == View.VISIBLE)
+            navigationLayer.visibility = if (chatVisible) View.GONE else View.VISIBLE
+        }
+        val chat = TextChatPane(this, channelPane, ::loadSpaces, ::updateNavigation).also { chatPane = it }
         body.addView(rail, LinearLayout.LayoutParams(dp(64), MATCH).apply { marginEnd = dp(10) })
         val pane = android.widget.FrameLayout(this)
         channelNavigation = LinearLayout(this).apply {
@@ -474,20 +480,19 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 0, 0, dp(64))
             visibility = View.GONE
             addView(channelPane, LinearLayout.LayoutParams(0, MATCH, 1f))
-            addView(chat, LinearLayout.LayoutParams(0, MATCH, 1f))
         }
         friendHome = FriendHomePane(this, ::addHomeFriend, ::loadFriends, ::openFriendDm)
         pane.addView(channelNavigation, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         pane.addView(friendHome, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
-        dmChat = TextChatPane(this, friendHome, ::loadSpaces).apply {
-            setPadding(paddingLeft, paddingTop, paddingRight, dp(70))
-        }
-        pane.addView(dmChat, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+        dmChat = TextChatPane(this, friendHome, ::loadSpaces, ::updateNavigation)
         body.addView(pane, LinearLayout.LayoutParams(0, MATCH, 1f))
         val content = android.widget.FrameLayout(this)
-        content.addView(body, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+        navigationLayer.addView(body, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         header.elevation = dp(8).toFloat()
-        content.addView(header, android.widget.FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
+        navigationLayer.addView(header, android.widget.FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
+        content.addView(navigationLayer, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+        content.addView(chat, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+        content.addView(dmChat, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         container.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { topMargin = dp(6) })
         container.addView(voiceCard, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
         return container

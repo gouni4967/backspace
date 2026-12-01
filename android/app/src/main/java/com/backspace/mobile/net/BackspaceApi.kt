@@ -177,7 +177,7 @@ object BackspaceApi {
             val friend = friends.optJSONObject(index) ?: return@mapNotNull null
             val username = friend.optStr("username") ?: return@mapNotNull null
             val id = friend.optStr("id") ?: return@mapNotNull null
-            com.backspace.mobile.HomeFriend(friend.optStr("displayName") ?: username, username, friend.optStr("status"), id, bio = friend.optStr("bio"))
+            com.backspace.mobile.HomeFriend(friend.optStr("displayName") ?: username, username, friend.optStr("status"), id, bio = friend.optStr("bio"), avatar = friend.optStr("avatar"))
         }
     }
 
@@ -207,6 +207,29 @@ object BackspaceApi {
         val request = Request.Builder().url(apiUrl("spaces", "join").build())
             .header("Authorization", "Bearer $token").post(body).build()
         executeForBody(request)
+    }
+
+    suspend fun loadChatAvatar(avatar: String): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+        val origin = baseUrl.toHttpUrl()
+        val url = origin.resolve(avatar) ?: return@withContext null
+        if (url.scheme != "https" || url.host != origin.host || url.port != origin.port ||
+            url.username.isNotEmpty() || url.password.isNotEmpty() || !url.encodedPath.startsWith("/api/uploads/")) return@withContext null
+        val request = Request.Builder().url(url).build()
+        httpClient.newBuilder().followRedirects(false).build().newCall(request).execute().use { response ->
+            val body = response.body ?: return@withContext null
+            if (!response.isSuccessful || body.contentType()?.type != "image") return@withContext null
+            val source = body.source()
+            if (source.request(1024 * 1024 + 1L)) return@withContext null
+            val bytes = source.readByteArray()
+            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+            if (opts.outWidth !in 1..4096 || opts.outHeight !in 1..4096) return@withContext null
+            opts.inJustDecodeBounds = false
+            while (maxOf(opts.outWidth, opts.outHeight) / opts.inSampleSize.coerceAtLeast(1) > 256) {
+                opts.inSampleSize = opts.inSampleSize.coerceAtLeast(1) * 2
+            }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+        }
     }
 
     private fun apiUrl(vararg segs: String) = baseUrl.toHttpUrl().newBuilder().addPathSegment("api").apply { segs.forEach { addPathSegment(it) } }

@@ -21,7 +21,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import java.util.Locale
 
-data class HomeFriend(val name: String, val username: String, val status: String?, val id: String, val unread: Boolean = false, val bio: String? = null)
+data class HomeFriend(val name: String, val username: String, val status: String?, val id: String, val unread: Boolean = false, val bio: String? = null, val avatar: String? = null)
 
 class FriendHomePane(
     context: Context, private val onAddFriend: () -> Unit, private val onRefresh: () -> Unit, private val onFriend: (HomeFriend) -> Unit,
