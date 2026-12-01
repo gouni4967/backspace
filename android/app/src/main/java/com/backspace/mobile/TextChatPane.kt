@@ -7,6 +7,7 @@ import android.view.*
 import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.async
 import com.backspace.mobile.data.*
 import com.backspace.mobile.net.BackspaceApi
 import kotlinx.coroutines.launch
@@ -53,7 +54,9 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
 ) : LinearLayout(act) {
     var spaceId: String? = null; private var token: String? = null; private var ch: ChannelItem? = null
     private var msgs: List<MessageItem> = emptyList(); private var sending = false; private var loadReq = 0; private var sendReq = 0
-    private val fmt = java.text.SimpleDateFormat("MM/dd HH:mm", Locale.KOREA)
+    private val fmt = java.text.SimpleDateFormat("HH:mm", Locale.KOREA)
+    private val dayFmt = java.text.SimpleDateFormat("yyyy년 M월 d일", Locale.KOREA)
+    private val avatars = LinkedHashMap<String, kotlinx.coroutines.Deferred<android.graphics.Bitmap?>>()
     private val backCb = object : androidx.activity.OnBackPressedCallback(false) { override fun handleOnBackPressed() { close() } }
     private var dmProfile: HomeFriend? = null
     private var avatarRequest: kotlinx.coroutines.Job? = null
@@ -195,34 +198,96 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         list.removeAllViews(); val c = ch ?: return
         val empty = when { loading && msgs.isEmpty() -> "메시지를 불러오는 중입니다..."; error != null && msgs.isEmpty() -> error; msgs.isEmpty() -> when { !c.can(ChannelItem.HISTORY) -> "이전 메시지 기록을 볼 권한이 없습니다"; c.can(ChannelItem.SEND) -> "아직 메시지가 없습니다. 첫 대화를 시작해 보세요."; else -> "아직 메시지가 없습니다." }; else -> null }
         if (empty != null) { list.addView(act.label(empty, 13f, C_MUTED).apply { setPadding(act.dp(6), act.dp(14), act.dp(6), act.dp(6)) }); if (error != null) list.addView(act.actionBtn("다시 시도", C_SURF) { load() }, LayoutParams(-2, -2).apply { topMargin = act.dp(8) }); return }
-        msgs.forEach { m ->
-            val t = if (m.createdAt > 0L) fmt.format(Date(m.createdAt)) else ""
-            val meta = act.label(buildString { append(m.authorName); if (t.isNotEmpty()) append(" · $t"); if (m.edited) append(" · 수정됨") }, 14f, 0xFFC4B5FD.toInt(), true)
-            val invite = if (m.type == "system") parseInvite(m.content) else null
-            val text = when {
-                invite != null -> invite.name.ifBlank { "스페이스 초대" }
-                !m.content.isNullOrBlank() -> m.content
-                m.attachments.isEmpty() -> "(내용 없음)"
-                else -> ""
+        var previous: MessageItem? = null
+        var previousDay: String? = null
+        var group: LinearLayout? = null
+        msgs.sortedBy { it.createdAt }.forEach { message ->
+            val day = message.createdAt.takeIf { it > 0 }?.let { dayFmt.format(Date(it)) }
+            val dayChanged = day != previousDay
+            if (dayChanged && day != null) {
+                list.addView(act.label(day, 12f, C_MUTED, true).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(0, act.dp(14), 0, act.dp(12))
+                }, LayoutParams(-1, -2))
             }
-            list.addView(LinearLayout(act).apply {
-                orientation = VERTICAL
-                background = act.box(0xFF13131A.toInt(), 12)
-                setPadding(act.dp(12), act.dp(9), act.dp(12), act.dp(9))
-                addView(meta)
-                if (text.isNotEmpty()) addView(act.label(text, 17f, C_TEXT).apply {
-                    setPadding(0, act.dp(4), 0, 0)
-                    if (invite == null) configureMessageLinks(this)
-                })
-                if (invite?.code != null) addView(act.actionBtn("초대 열기", C_SURF) { openSpaceInvite(invite) })
-                m.attachments.forEach { file ->
-                    addView(act.actionBtn("다운로드 · ${file.originalName}", C_SURF) {
-                        enqueueChatAttachment(act, BuildConfig.BASE_URL, file.filename, file.originalName)
-                    })
-                }
-            }, LayoutParams(-1, -2).apply { bottomMargin = act.dp(8) })
+            val prior = previous
+            val continues = prior != null && !dayChanged && message.type != "system" && prior.type != "system" &&
+                message.authorId != null && message.authorId == prior.authorId &&
+                message.createdAt > 0 && prior.createdAt > 0 &&
+                message.createdAt - prior.createdAt in 0L..60_000L
+            if (!continues || group == null) group = addMessageGroup(message)
+            appendMessage(group ?: return@forEach, message)
+            previous = message
+            previousDay = day
         }
         scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     }
+    private fun addMessageGroup(message: MessageItem): LinearLayout {
+        val column = LinearLayout(act).apply { orientation = VERTICAL }
+        val time = message.createdAt.takeIf { it > 0 }?.let { fmt.format(Date(it)) }
+        val titleRow = LinearLayout(act).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(act.label(message.authorName, 15f, C_TEXT, true).apply {
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }, LayoutParams(-2, -2).apply { weight = 1f })
+            if (time != null) addView(act.label(time, 12f, C_MUTED), LayoutParams(-2, -2))
+        }
+        column.addView(titleRow, LayoutParams(-1, -2))
+        val avatar = android.widget.FrameLayout(act).apply {
+            background = act.box(0xFF3B3165.toInt(), 14)
+            clipToOutline = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            addView(act.label(message.authorName.trim().take(2).ifBlank { "?" }, 14f, C_TEXT, true).apply {
+                gravity = Gravity.CENTER
+            }, android.widget.FrameLayout.LayoutParams(-1, -1))
+        }
+        message.authorAvatar?.let { path ->
+            val cached = avatars[path] ?: run {
+                if (avatars.size >= 64) avatars.remove(avatars.keys.first())
+                act.lifecycleScope.async { runCatching { BackspaceApi.loadChatAvatar(path) }.getOrNull() }
+                    .also { avatars[path] = it }
+            }
+            val image = android.widget.ImageView(act).apply {
+                scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                visibility = GONE
+            }
+            avatar.addView(image, android.widget.FrameLayout.LayoutParams(-1, -1))
+            act.lifecycleScope.launch {
+                val bitmap = cached.await() ?: return@launch
+                image.setImageBitmap(bitmap)
+                image.visibility = VISIBLE
+            }
+        }
+        list.addView(LinearLayout(act).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.TOP
+            addView(avatar, LayoutParams(act.dp(42), act.dp(42)).apply { marginEnd = act.dp(10) })
+            addView(column, LayoutParams(0, -2, 1f))
+        }, LayoutParams(-1, -2).apply { topMargin = act.dp(12) })
+        return column
+    }
+
+    private fun appendMessage(group: LinearLayout, message: MessageItem) {
+        val invite = if (message.type == "system") parseInvite(message.content) else null
+        val text = when {
+            invite != null -> invite.name.ifBlank { "스페이스 초대" }
+            !message.content.isNullOrBlank() -> message.content
+            message.attachments.isEmpty() -> "(내용 없음)"
+            else -> ""
+        }
+        if (text.isNotEmpty()) group.addView(act.label(text, 17f, C_TEXT).apply {
+            setPadding(0, act.dp(3), 0, act.dp(3))
+            if (invite == null) configureMessageLinks(this)
+        })
+        if (message.edited) group.addView(act.label("수정됨", 11f, C_MUTED))
+        if (invite?.code != null) group.addView(act.actionBtn("초대 열기", C_SURF) { openSpaceInvite(invite) })
+        message.attachments.forEach { file ->
+            group.addView(act.actionBtn("다운로드 · ${file.originalName}", C_SURF) {
+                enqueueChatAttachment(act, BuildConfig.BASE_URL, file.filename, file.originalName)
+            })
+        }
+    }
+
     private fun setStatus(m: String?) { status.text = m.orEmpty(); status.visibility = if (m.isNullOrBlank()) GONE else VISIBLE }
 }

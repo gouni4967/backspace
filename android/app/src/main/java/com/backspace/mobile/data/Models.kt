@@ -23,7 +23,7 @@ data class ChannelItem(
 data class SpaceDetail(val categories: List<CategoryItem>, val channels: List<ChannelItem>)
 data class ChatAttachment(val filename: String, val originalName: String)
 
-data class MessageItem(val id: String, val authorName: String, val content: String?, val type: String, val createdAt: Long, val edited: Boolean = false, val attachments: List<ChatAttachment> = emptyList())
+data class MessageItem(val id: String, val authorName: String, val content: String?, val type: String, val createdAt: Long, val edited: Boolean = false, val attachments: List<ChatAttachment> = emptyList(), val authorId: String? = null, val authorAvatar: String? = null)
 
 data class LiveKitTokenResponse(
     val token: String,

@@ -242,7 +242,7 @@ object BackspaceApi {
             val filename = entry.optStr("filename") ?: return@mapNotNull null
             com.backspace.mobile.data.ChatAttachment(filename, entry.optStr("originalName") ?: filename)
         }
-        return com.backspace.mobile.data.MessageItem(id, author, o.optStr("content"), o.optStr("type") ?: "user", o.optLong("createdAt", 0L), !o.isNull("editedAt") && o.optLong("editedAt", 0L) > 0L, attachments)
+        return com.backspace.mobile.data.MessageItem(id, author, o.optStr("content"), o.optStr("type") ?: "user", o.optLong("createdAt", 0L), !o.isNull("editedAt") && o.optLong("editedAt", 0L) > 0L, attachments, authorId = o.optStr("userId") ?: u?.optStr("id"), authorAvatar = u?.optStr("avatar"))
     }
     private fun JSONObject.optStr(key: String): String? = if (!has(key) || isNull(key)) null else opt(key)?.toString()?.takeIf { it.isNotBlank() }
 }
