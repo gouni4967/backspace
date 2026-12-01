@@ -32,6 +32,17 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Configure Firebase for release
+        if: ${{ inputs.publish_android }}
+        env:
+          FIREBASE_ANDROID_CONFIG: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
+        run: |
+          if grep -q 'FCM_CONFIGURED' android/app/build.gradle.kts; then
+            : "${FIREBASE_ANDROID_CONFIG:?Set ANDROID_GOOGLE_SERVICES_JSON}"
+            printf '%s' "$FIREBASE_ANDROID_CONFIG" > android/app/google-services.json
+            jq -e 'any(.client[]; .client_info.android_client_info.package_name == "com.backspace.mobile")' \
+              android/app/google-services.json >/dev/null
+          fi
       - name: Build debug APK
         if: ${{ !inputs.publish_android }}
         working-directory: android
