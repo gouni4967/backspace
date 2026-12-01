@@ -50,3 +50,32 @@ jobs:
           name: backspace-android-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+      - name: Sign Firebase validation APK
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/android-push-check'
+        working-directory: android
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -s app/google-services.json
+          keyfile="$(mktemp)"
+          trap 'rm -f "$keyfile"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keyfile"
+          gradle assembleRelease --no-daemon
+          signer="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name apksigner -type f | sort -V | tail -1)"
+          test -x "$signer"
+          mkdir -p signed
+          "$signer" sign --ks "$keyfile" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD \
+            --out signed/backspace-firebase-preview.apk app/build/outputs/apk/release/app-release-unsigned.apk
+          "$signer" verify signed/backspace-firebase-preview.apk
+      - name: Upload signed Firebase validation APK
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/android-push-check'
+        uses: actions/upload-artifact@v4
+        with:
+          name: backspace-firebase-validation-apk
+          path: android/signed/backspace-firebase-preview.apk
+          if-no-files-found: error
