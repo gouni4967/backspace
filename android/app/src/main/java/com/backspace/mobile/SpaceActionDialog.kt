@@ -88,7 +88,7 @@ internal class SpaceActionDialog(
             val chip = label(title, 0xFFD4D4E4.toInt(), 12.5f, true).apply {
                 gravity = Gravity.CENTER; minHeight = dp(40); isClickable = true; isFocusable = true
                 setPadding(dp(8), dp(8), dp(8), dp(8))
-                setOnClickListener { if (!busy) { visibility = key; renderState() } }
+                setOnClickListener { if (!busy) { this@SpaceActionDialog.visibility = key; renderState() } }
             }
             visibilityButtons[key] = chip
             visRow.addView(chip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
