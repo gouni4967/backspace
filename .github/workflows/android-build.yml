@@ -31,6 +31,15 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Configure Firebase for Android
+        env:
+          FIREBASE_ANDROID_CONFIG: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
+        run: |
+          if [[ -n "$FIREBASE_ANDROID_CONFIG" ]]; then
+            printf '%s' "$FIREBASE_ANDROID_CONFIG" > android/app/google-services.json
+            jq -e 'any(.client[]; .client_info.android_client_info.package_name == "com.backspace.mobile")' \
+              android/app/google-services.json >/dev/null
+          fi
       - name: Build Debug APK
         working-directory: android
         run: gradle assembleDebug --no-daemon --stacktrace
