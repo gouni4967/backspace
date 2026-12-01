@@ -47,7 +47,9 @@ internal fun buildTextChannelRow(ctx: Context, ch: ChannelItem, onOpen: () -> Un
     }
 }
 
-internal class TextChatPane(private val act: AppCompatActivity, private val listPane: View) : LinearLayout(act) {
+internal class TextChatPane(private val act: AppCompatActivity, private val listPane: View,
+    private val onSpaceJoined: () -> Unit,
+) : LinearLayout(act) {
     var spaceId: String? = null; private var token: String? = null; private var ch: ChannelItem? = null
     private var msgs: List<MessageItem> = emptyList(); private var sending = false; private var loadReq = 0; private var sendReq = 0
     private val fmt = java.text.SimpleDateFormat("MM/dd HH:mm", Locale.KOREA)
@@ -107,12 +109,53 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                 .onFailure { if (req == sendReq && ch?.id == c.id && token == auth) { sending = false; syncChrome(c); setStatus(it.message ?: "메시지 전송에 실패했습니다") } }
         }
     }
-    private fun systemMessageText(content: String): String {
-        if (!content.trimStart().startsWith("{")) return content
-        val payload = runCatching { org.json.JSONObject(content) }.getOrNull() ?: return content
-        if (payload.optString("event") != "space_invite") return content
-        val spaceName = payload.optJSONObject("snapshot")?.optString("spaceName").orEmpty().trim()
-        return if (spaceName.isBlank()) "스페이스 초대" else "스페이스 초대 · $spaceName"
+    private data class ChatInvite(val name: String, val code: String?, val origin: String?)
+
+    private fun parseInvite(content: String?): ChatInvite? {
+        if (content?.trimStart()?.startsWith("{") != true) return null
+        val payload = runCatching { org.json.JSONObject(content) }.getOrNull() ?: return null
+        if (payload.optString("event") != "space_invite") return null
+        return ChatInvite(
+            name = payload.optJSONObject("snapshot")?.optString("spaceName").orEmpty().trim(),
+            code = (payload.opt("inviteCode") as? String)?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,128}")) },
+            origin = payload.opt("spaceInstanceOrigin") as? String,
+        )
+    }
+
+    private fun openSpaceInvite(invite: ChatInvite) {
+        val auth = token ?: return
+        val code = invite.code ?: return
+        val server = android.net.Uri.parse(BuildConfig.BASE_URL)
+        val origin = invite.origin?.takeIf { it.isNotBlank() }?.let(android.net.Uri::parse) ?: server
+        if (origin.scheme != "https" || origin.host.isNullOrBlank() || origin.userInfo != null) return
+        val joinUrl = origin.buildUpon().path("/join").appendPath(code).clearQuery().fragment(null).build().toString()
+        val local = origin.host.equals(server.host, ignoreCase = true) &&
+            (if (origin.port < 0) 443 else origin.port) == (if (server.port < 0) 443 else server.port)
+        if (!local) {
+            openChatWebLink(act, joinUrl)
+            return
+        }
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(act)
+            .setTitle(invite.name.ifBlank { "스페이스 초대" })
+            .setMessage("이 스페이스에 참가할까요?")
+            .setNegativeButton("취소", null)
+            .setNeutralButton("웹에서 열기") { _, _ -> openChatWebLink(act, joinUrl) }
+            .setPositiveButton("참가", null)
+            .show()
+        val join = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+        join.setOnClickListener {
+            join.isEnabled = false
+            act.lifecycleScope.launch {
+                val result = runCatching { BackspaceApi.joinSpaceFromChat(auth, code) }
+                if (!dialog.isShowing) return@launch
+                join.isEnabled = true
+                result.onSuccess {
+                    dialog.dismiss()
+                    onSpaceJoined()
+                    android.widget.Toast.makeText(act, "스페이스에 참가했어요", android.widget.Toast.LENGTH_SHORT).show()
+                }.onFailure { dialog.setMessage("참가할 수 없어요. 초대가 유효한지 확인하거나 웹에서 열어보세요.") }
+            }
+        }
     }
 
     private fun render(loading: Boolean = false, error: String? = null) {
@@ -122,9 +165,29 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         msgs.forEach { m ->
             val t = if (m.createdAt > 0L) fmt.format(Date(m.createdAt)) else ""
             val meta = act.label(buildString { append(m.authorName); if (t.isNotEmpty()) append(" · $t"); if (m.edited) append(" · 수정됨") }, 12f, 0xFFC4B5FD.toInt(), true)
-            val txt = buildString { m.content?.let { append(if (m.type == "system") systemMessageText(it) else it) }; m.attachmentSummary?.let { if (isNotEmpty()) append("\n"); append("[$it]") }; if (isEmpty()) append("(내용 없음)") }
-            val body = act.label(txt, 14f, if (m.type == "system") C_MUTED else C_TEXT).apply { if (m.type == "system") setTypeface(null, Typeface.ITALIC); setPadding(0, act.dp(4), 0, 0) }
-            list.addView(LinearLayout(act).apply { orientation = VERTICAL; background = act.box(0xFF13131A.toInt(), 12); setPadding(act.dp(12), act.dp(9), act.dp(12), act.dp(9)); addView(meta); addView(body) }, LayoutParams(-1, -2).apply { bottomMargin = act.dp(8) })
+            val invite = if (m.type == "system") parseInvite(m.content) else null
+            val text = when {
+                invite != null -> invite.name.ifBlank { "스페이스 초대" }
+                !m.content.isNullOrBlank() -> m.content
+                m.attachments.isEmpty() -> "(내용 없음)"
+                else -> ""
+            }
+            list.addView(LinearLayout(act).apply {
+                orientation = VERTICAL
+                background = act.box(0xFF13131A.toInt(), 12)
+                setPadding(act.dp(12), act.dp(9), act.dp(12), act.dp(9))
+                addView(meta)
+                if (text.isNotEmpty()) addView(act.label(text, 14f, C_TEXT).apply {
+                    setPadding(0, act.dp(4), 0, 0)
+                    if (invite == null) configureMessageLinks(this)
+                })
+                if (invite?.code != null) addView(act.actionBtn("초대 열기", C_SURF) { openSpaceInvite(invite) })
+                m.attachments.forEach { file ->
+                    addView(act.actionBtn("다운로드 · ${file.originalName}", C_SURF) {
+                        enqueueChatAttachment(act, BuildConfig.BASE_URL, file.filename, file.originalName)
+                    })
+                }
+            }, LayoutParams(-1, -2).apply { bottomMargin = act.dp(8) })
         }
         scroll.post { scroll.fullScroll(View.FOCUS_DOWN) }
     }

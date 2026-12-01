@@ -21,7 +21,9 @@ data class ChannelItem(
     companion object { const val SEND = 10; const val HISTORY = 13; const val CONNECT = 20 }
 }
 data class SpaceDetail(val categories: List<CategoryItem>, val channels: List<ChannelItem>)
-data class MessageItem(val id: String, val authorName: String, val content: String?, val type: String, val createdAt: Long, val edited: Boolean = false, val attachmentSummary: String? = null)
+data class ChatAttachment(val filename: String, val originalName: String)
+
+data class MessageItem(val id: String, val authorName: String, val content: String?, val type: String, val createdAt: Long, val edited: Boolean = false, val attachments: List<ChatAttachment> = emptyList())
 
 data class LiveKitTokenResponse(
     val token: String,

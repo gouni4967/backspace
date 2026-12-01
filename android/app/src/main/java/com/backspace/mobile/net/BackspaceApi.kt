@@ -202,13 +202,24 @@ object BackspaceApi {
         JSONObject(executeForBody(request)).getString("id")
     }
 
+    suspend fun joinSpaceFromChat(token: String, inviteCode: String): Unit = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("inviteCode", inviteCode).toString().toRequestBody(jsonMediaType)
+        val request = Request.Builder().url(apiUrl("spaces", "join").build())
+            .header("Authorization", "Bearer $token").post(body).build()
+        executeForBody(request)
+    }
+
     private fun apiUrl(vararg segs: String) = baseUrl.toHttpUrl().newBuilder().addPathSegment("api").apply { segs.forEach { addPathSegment(it) } }
     private fun parseMessage(o: JSONObject): com.backspace.mobile.data.MessageItem? {
         val id = o.optStr("id") ?: return null; val u = o.optJSONObject("user")
         val author = u?.optStr("displayName") ?: u?.optStr("username") ?: "알 수 없음"
         val atts = o.optJSONArray("attachments")
-        val att = when { atts == null || atts.length() == 0 -> null; atts.length() == 1 -> atts.optJSONObject(0)?.optStr("originalName")?.let { "첨부: $it" } ?: "첨부 파일 1개"; else -> "첨부 파일 ${atts.length()}개" }
-        return com.backspace.mobile.data.MessageItem(id, author, o.optStr("content"), o.optStr("type") ?: "user", o.optLong("createdAt", 0L), !o.isNull("editedAt") && o.optLong("editedAt", 0L) > 0L, att)
+        val attachments = (0 until (atts?.length() ?: 0)).mapNotNull { index ->
+            val entry = atts?.optJSONObject(index) ?: return@mapNotNull null
+            val filename = entry.optStr("filename") ?: return@mapNotNull null
+            com.backspace.mobile.data.ChatAttachment(filename, entry.optStr("originalName") ?: filename)
+        }
+        return com.backspace.mobile.data.MessageItem(id, author, o.optStr("content"), o.optStr("type") ?: "user", o.optLong("createdAt", 0L), !o.isNull("editedAt") && o.optLong("editedAt", 0L) > 0L, attachments)
     }
     private fun JSONObject.optStr(key: String): String? = if (!has(key) || isNull(key)) null else opt(key)?.toString()?.takeIf { it.isNotBlank() }
 }

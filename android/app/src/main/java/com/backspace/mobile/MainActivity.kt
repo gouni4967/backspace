@@ -466,7 +466,7 @@ class MainActivity : AppCompatActivity() {
             addView(spaceActions, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
             addView(channelsScroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
         }
-        val chat = TextChatPane(this, channelPane).also { chatPane = it }
+        val chat = TextChatPane(this, channelPane, ::loadSpaces).also { chatPane = it }
         body.addView(rail, LinearLayout.LayoutParams(dp(64), MATCH).apply { marginEnd = dp(10) })
         val pane = android.widget.FrameLayout(this)
         channelNavigation = LinearLayout(this).apply {
@@ -479,7 +479,7 @@ class MainActivity : AppCompatActivity() {
         friendHome = FriendHomePane(this, ::addHomeFriend, ::loadFriends, ::openFriendDm)
         pane.addView(channelNavigation, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         pane.addView(friendHome, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
-        dmChat = TextChatPane(this, friendHome).apply {
+        dmChat = TextChatPane(this, friendHome, ::loadSpaces).apply {
             setPadding(paddingLeft, paddingTop, paddingRight, dp(70))
         }
         pane.addView(dmChat, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
