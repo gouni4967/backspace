@@ -34,3 +34,44 @@ data class LiveKitTokenResponse(
     val token: String,
     val url: String,
 )
+
+data class ChannelNotificationSetting(
+    val spaceId: String,
+    val channelId: String?,
+    val level: String?,
+    val muted: Boolean,
+    val mutedUntil: Long?,
+    val suppressEveryone: Boolean = false,
+    val suppressRoles: Boolean = false,
+    val updatedAt: Long = 0L,
+) {
+    fun isMutedAt(now: Long): Boolean = muted && (mutedUntil == null || mutedUntil > now)
+}
+
+data class DmNotificationSetting(
+    val dmChannelId: String,
+    val muted: Boolean,
+    val mutedUntil: Long?,
+    val updatedAt: Long = 0L,
+) {
+    fun isMutedAt(now: Long): Boolean = muted && (mutedUntil == null || mutedUntil > now)
+}
+
+data class NotificationSettingsSnapshot(
+    val settings: List<ChannelNotificationSetting>,
+    val dmSettings: List<DmNotificationSetting>,
+)
+
+data class DmChannelSummary(
+    val id: String,
+    val isGroup: Boolean,
+    val name: String,
+    val peerIds: List<String>,
+)
+
+data class PushNotificationTarget(
+    val conversationType: String,
+    val conversationId: String,
+    val spaceId: String?,
+    val conversationName: String?,
+)

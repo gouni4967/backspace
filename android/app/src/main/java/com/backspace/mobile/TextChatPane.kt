@@ -10,6 +10,8 @@ import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.async
 import com.backspace.mobile.data.*
 import com.backspace.mobile.net.BackspaceApi
+import com.backspace.mobile.push.ActiveConversationTracker
+import com.backspace.mobile.push.PushManager
 import kotlinx.coroutines.launch
 import java.util.*
 
@@ -51,9 +53,13 @@ internal fun buildTextChannelRow(ctx: Context, ch: ChannelItem, onOpen: () -> Un
 internal class TextChatPane(private val act: AppCompatActivity, private val listPane: View,
     private val onSpaceJoined: () -> Unit,
     private val onNavigationChanged: () -> Unit,
+    private val onEnsureNotificationPermission: () -> Unit = {},
 ) : LinearLayout(act) {
     var spaceId: String? = null; private var token: String? = null; private var ch: ChannelItem? = null
     private var msgs: List<MessageItem> = emptyList(); private var sending = false; private var loadReq = 0; private var sendReq = 0
+    private var notifReq = 0; private var notifSaving = false; private var notifLoaded = false
+    private var dmNotifMuted = false
+    private var channelNotifLevel = "mentions"; private var channelNotifMuted = false; private var spaceNotifMuted = false
     private val fmt = java.text.SimpleDateFormat("HH:mm", Locale.KOREA)
     private val dayFmt = java.text.SimpleDateFormat("yyyy년 M월 d일", Locale.KOREA)
     private val avatars = LinkedHashMap<String, kotlinx.coroutines.Deferred<android.graphics.Bitmap?>>()
@@ -70,6 +76,10 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         addView(avatarImage, android.widget.FrameLayout.LayoutParams(-1, -1))
     }
     private val title = act.label("", 21f, C_TEXT, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }; private val topic = act.label("", 12f, C_MUTED).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; visibility = GONE }
+    private val notifBtn = act.actionBtn("알림", C_SURF) { onNotificationButtonClick() }.apply {
+        textSize = 12f
+        setPadding(act.dp(10), act.dp(7), act.dp(10), act.dp(7))
+    }
     private val status = act.label("", 12f, C_MUTED).apply { setPadding(0, act.dp(4), 0, act.dp(4)); visibility = GONE }; private val readOnly = act.label("이 채널에서는 메시지를 보낼 수 없습니다", 12f, C_MUTED).apply { gravity = Gravity.CENTER; background = act.box(C_SURF, 10); setPadding(act.dp(12), act.dp(10), act.dp(12), act.dp(10)); visibility = GONE }
     private val list = LinearLayout(act).apply { orientation = VERTICAL }; private val scroll = ScrollView(act).apply { addView(list, ViewGroup.LayoutParams(-1, -2)) }
     private val input = EditText(act).apply { textSize = 17f; setTextColor(C_TEXT); setHintTextColor(C_MUTED); background = act.box(C_SURF, 12); setPadding(act.dp(12), act.dp(10), act.dp(12), act.dp(10)); maxLines = 4 }
@@ -81,13 +91,24 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
             addView(act.actionBtn("←", C_SURF) { close() }.apply { contentDescription = "뒤로" }, LayoutParams(-2, -2))
             addView(avatarBadge, LayoutParams(act.dp(46), act.dp(46)).apply { marginStart = act.dp(8) })
             addView(LinearLayout(act).apply { orientation = VERTICAL; addView(title); addView(topic) }, LayoutParams(0, -2, 1f).apply { marginStart = act.dp(8); marginEnd = act.dp(8) })
+            addView(notifBtn, LayoutParams(-2, -2))
         }
         addView(top, LayoutParams(-1, -2).apply { bottomMargin = act.dp(6) }); addView(status, LayoutParams(-1, -2)); addView(scroll, LayoutParams(-1, 0, 1f))
         addView(composer, LayoutParams(-1, -2).apply { topMargin = act.dp(8); bottomMargin = act.dp(4) }); addView(readOnly, LayoutParams(-1, -2).apply { topMargin = act.dp(8); bottomMargin = act.dp(4) })
     }
     fun currentId(): String? = ch?.id
     fun sync(auth: String, updated: ChannelItem) { token = auth; ch = updated; syncChrome(updated) }
-    fun close() { incomingRefresh?.cancel(); avatarRequest?.cancel(); dmProfile = null; afterRead = null; loadReq++; sendReq++; token = null; spaceId = null; ch = null; msgs = emptyList(); sending = false; input.text.clear(); visibility = GONE; listPane.visibility = VISIBLE; backCb.isEnabled = false; onNavigationChanged() }
+    fun close() {
+        ch?.id?.let { ActiveConversationTracker.clearIfCurrent(it) }
+        incomingRefresh?.cancel(); avatarRequest?.cancel(); dmProfile = null; afterRead = null
+        loadReq++; sendReq++; notifReq++; notifSaving = false; notifLoaded = false
+        token = null; spaceId = null; ch = null; msgs = emptyList(); sending = false
+        input.text.clear(); visibility = GONE; listPane.visibility = VISIBLE; backCb.isEnabled = false; onNavigationChanged()
+    }
+
+    fun refreshNotificationState() {
+        if (visibility == VISIBLE && ch != null && token != null) loadNotificationState()
+    }
     private var afterRead: ((String, String) -> Unit)? = null
 
     private var incomingRefresh: kotlinx.coroutines.Job? = null
@@ -107,7 +128,10 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         dmProfile = profile
         showConversationAvatar(target, profile)
         if (ch?.id != target.id) { input.text.clear(); msgs = emptyList() }
-        token = auth; spaceId = sid; ch = target; sending = false; sendReq++; listPane.visibility = GONE; visibility = VISIBLE; backCb.isEnabled = true; onNavigationChanged(); syncChrome(target); load()
+        token = auth; spaceId = sid; ch = target; sending = false; sendReq++; notifSaving = false; notifLoaded = false
+        ActiveConversationTracker.setActive(target.id, isDm = target.type == "dm")
+        PushManager.cancelConversationNotification(act, target.id)
+        listPane.visibility = GONE; visibility = VISIBLE; backCb.isEnabled = true; onNavigationChanged(); syncChrome(target); renderNotificationButton(); load(); loadNotificationState()
     }
     private fun showConversationAvatar(target: ChannelItem, profile: HomeFriend?) {
         avatarRequest?.cancel()
@@ -115,6 +139,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         avatarImage.visibility = GONE
         avatarInitial.text = when {
             profile != null -> profile.name.trim().take(2).ifBlank { "?" }
+            target.type == "dm" -> target.name.trim().take(2).ifBlank { "그룹" }
             target.isText -> "#"
             else -> "음성"
         }
@@ -131,6 +156,190 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         title.text = if (c.type == "dm") c.name else if (c.isText) "# ${c.name}" else "${c.name} · 채팅"; topic.text = if (c.type == "dm") dmProfile?.bio.orEmpty() else c.topic.orEmpty(); topic.visibility = if (topic.text.isBlank()) GONE else VISIBLE; input.hint = "${c.name}에 메시지 입력"
         val canSend = c.can(ChannelItem.SEND); composer.visibility = if (canSend) VISIBLE else GONE; readOnly.visibility = if (canSend) GONE else VISIBLE
         sendBtn.isEnabled = !sending; sendBtn.text = if (sending) "전송 중" else "전송"
+        renderNotificationButton()
+    }
+
+    private fun renderNotificationButton() {
+        val c = ch ?: return
+        notifBtn.isEnabled = notifLoaded && !notifSaving
+        if (!notifLoaded) {
+            notifBtn.text = "알림..."
+            notifBtn.background = act.box(C_SURF, 10)
+            notifBtn.contentDescription = "알림 설정 불러오는 중"
+            return
+        }
+        if (c.type == "dm") {
+            val on = !dmNotifMuted
+            notifBtn.text = if (notifSaving) "저장..." else if (on) "알림 켬" else "알림 끔"
+            notifBtn.background = act.box(if (on) 0xFF3B3165.toInt() else C_SURF, 10, if (on) 0xFF7C6CF6.toInt() else 0xFF343440.toInt())
+            notifBtn.contentDescription = if (on) "이 대화 알림 켜짐, 탭하여 끄기" else "이 대화 알림 꺼짐, 탭하여 켜기"
+        } else {
+            val effectiveMuted = channelNotifMuted || spaceNotifMuted
+            val isOff = effectiveMuted || channelNotifLevel == "nothing"
+            val isAll = !isOff && channelNotifLevel == "all"
+            notifBtn.text = when {
+                notifSaving -> "저장..."
+                isOff -> "알림 끔"
+                isAll -> "알림 켬"
+                else -> "멘션만"
+            }
+            notifBtn.background = act.box(
+                if (isAll) 0xFF3B3165.toInt() else C_SURF,
+                10,
+                if (isAll) 0xFF7C6CF6.toInt() else 0xFF343440.toInt(),
+            )
+            notifBtn.contentDescription = when {
+                isOff -> "채널 알림 꺼짐, 탭하여 변경"
+                isAll -> "모든 채널 메시지 알림 켜짐, 탭하여 변경"
+                else -> "멘션만 알림, 탭하여 변경"
+            }
+        }
+    }
+
+    private fun loadNotificationState() {
+        val auth = token ?: return
+        val c = ch ?: return
+        val sid = spaceId
+        val req = ++notifReq
+        renderNotificationButton()
+        act.lifecycleScope.launch {
+            runCatching { BackspaceApi.getNotificationSettings(auth) }
+                .onSuccess { snapshot ->
+                    if (req != notifReq || ch?.id != c.id || token != auth) return@onSuccess
+                    val now = System.currentTimeMillis()
+                    if (c.type == "dm") {
+                        val dmSetting = snapshot.dmSettings.firstOrNull { it.dmChannelId == c.id }
+                        dmNotifMuted = dmSetting?.isMutedAt(now) == true
+                    } else {
+                        val spaceSetting = sid?.let { id -> snapshot.settings.firstOrNull { it.spaceId == id && it.channelId == null } }
+                        val chanSetting = snapshot.settings.firstOrNull { it.channelId == c.id }
+                        channelNotifLevel = chanSetting?.level ?: spaceSetting?.level ?: "mentions"
+                        channelNotifMuted = chanSetting?.isMutedAt(now) == true
+                        spaceNotifMuted = spaceSetting?.isMutedAt(now) == true
+                    }
+                    notifLoaded = true
+                    renderNotificationButton()
+                }
+                .onFailure {
+                    if (req != notifReq || ch?.id != c.id || token != auth) return@onFailure
+                    notifLoaded = false
+                    notifBtn.text = "알림 !"
+                    notifBtn.isEnabled = true
+                    notifBtn.contentDescription = "알림 설정 불러오기 실패, 탭하여 다시 시도"
+                }
+        }
+    }
+
+    private fun onNotificationButtonClick() {
+        val auth = token ?: return
+        val c = ch ?: return
+        if (notifSaving) return
+        if (!notifLoaded) {
+            loadNotificationState()
+            return
+        }
+        if (c.type == "dm") {
+            val nextMuted = !dmNotifMuted
+            if (!nextMuted) onEnsureNotificationPermission()
+            notifSaving = true
+            renderNotificationButton()
+            act.lifecycleScope.launch {
+                runCatching { BackspaceApi.updateDmNotificationSetting(auth, c.id, mute = if (nextMuted) "indefinite" else null) }
+                    .onSuccess { updated ->
+                        if (ch?.id != c.id || token != auth) return@onSuccess
+                        dmNotifMuted = updated.isMutedAt(System.currentTimeMillis())
+                        notifSaving = false
+                        renderNotificationButton()
+                        android.widget.Toast.makeText(
+                            act,
+                            if (dmNotifMuted) "이 대화의 알림을 껐습니다" else "이 대화의 알림을 켰습니다",
+                            android.widget.Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                    .onFailure { err ->
+                        if (ch?.id != c.id || token != auth) return@onFailure
+                        notifSaving = false
+                        renderNotificationButton()
+                        android.widget.Toast.makeText(act, err.message ?: "알림 설정을 변경하지 못했습니다", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+            }
+            return
+        }
+        val items = arrayOf("모든 메시지 알림 (켜기)", "멘션만 알림 (기본)", "알림 끄기")
+        val checked = when {
+            channelNotifMuted || channelNotifLevel == "nothing" -> 2
+            channelNotifLevel == "all" -> 0
+            else -> 1
+        }
+        val builder = androidx.appcompat.app.AlertDialog.Builder(act)
+            .setTitle("${c.name} 알림 설정")
+            .setSingleChoiceItems(items, checked) { dialog, which ->
+                dialog.dismiss()
+                applyChannelNotificationChoice(auth, c, which)
+            }
+            .setNegativeButton("취소", null)
+        val sid = spaceId
+        if (spaceNotifMuted && sid != null) {
+            builder.setNeutralButton("스페이스 음소거 해제") { _, _ ->
+                unmuteParentSpace(auth, sid, c)
+            }
+        }
+        builder.show()
+    }
+
+    private fun applyChannelNotificationChoice(auth: String, c: ChannelItem, choice: Int) {
+        if (choice != 2) onEnsureNotificationPermission()
+        notifSaving = true
+        renderNotificationButton()
+        act.lifecycleScope.launch {
+            val result = runCatching {
+                when (choice) {
+                    0 -> BackspaceApi.updateChannelNotificationSetting(auth, c.id, level = "all", includeLevel = true, mute = null, includeMute = true)
+                    1 -> BackspaceApi.updateChannelNotificationSetting(auth, c.id, level = "mentions", includeLevel = true, mute = null, includeMute = true)
+                    else -> BackspaceApi.updateChannelNotificationSetting(auth, c.id, mute = "indefinite", includeMute = true)
+                }
+            }
+            if (ch?.id != c.id || token != auth) return@launch
+            result.onSuccess { updated ->
+                channelNotifMuted = updated.isMutedAt(System.currentTimeMillis())
+                channelNotifLevel = updated.level ?: channelNotifLevel
+                notifSaving = false
+                renderNotificationButton()
+                val msg = when {
+                    choice == 2 -> "이 채널의 알림을 껐습니다"
+                    spaceNotifMuted -> "채널 설정을 저장했지만 스페이스 전체가 음소거 상태입니다"
+                    choice == 0 -> "이 채널의 모든 메시지 알림을 켰습니다"
+                    else -> "이 채널을 멘션만 알림으로 설정했습니다"
+                }
+                android.widget.Toast.makeText(act, msg, android.widget.Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                notifSaving = false
+                renderNotificationButton()
+                android.widget.Toast.makeText(act, err.message ?: "채널 알림 설정을 변경하지 못했습니다", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun unmuteParentSpace(auth: String, sid: String, c: ChannelItem) {
+        onEnsureNotificationPermission()
+        notifSaving = true
+        renderNotificationButton()
+        act.lifecycleScope.launch {
+            runCatching { BackspaceApi.updateSpaceNotificationSetting(auth, sid, mute = null, includeMute = true) }
+                .onSuccess {
+                    if (ch?.id != c.id || token != auth) return@onSuccess
+                    spaceNotifMuted = false
+                    notifSaving = false
+                    renderNotificationButton()
+                    android.widget.Toast.makeText(act, "스페이스 음소거를 해제했습니다", android.widget.Toast.LENGTH_SHORT).show()
+                }
+                .onFailure { err ->
+                    if (ch?.id != c.id || token != auth) return@onFailure
+                    notifSaving = false
+                    renderNotificationButton()
+                    android.widget.Toast.makeText(act, err.message ?: "스페이스 음소거를 해제하지 못했습니다", android.widget.Toast.LENGTH_SHORT).show()
+                }
+        }
     }
     private fun load(background: Boolean = false) {
         val auth = token ?: return; val c = ch ?: return; val req = ++loadReq

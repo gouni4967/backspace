@@ -229,6 +229,175 @@ object BackspaceApi {
         JSONObject(executeForBody(request)).getString("id")
     }
 
+    suspend fun getDmChannels(token: String, selfUsername: String? = null): List<com.backspace.mobile.data.DmChannelSummary> = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(apiUrl("dm").build()).header("Authorization", "Bearer $token").get().build()
+        val arr = parseJsonArray(executeForBody(req), "dmChannels")
+        buildList {
+            for (i in 0 until arr.length()) {
+                val ch = arr.optJSONObject(i) ?: continue
+                val id = ch.optStr("id") ?: continue
+                val members = ch.optJSONArray("members")
+                val peerIds = mutableListOf<String>()
+                val peerNames = mutableListOf<String>()
+                for (j in 0 until (members?.length() ?: 0)) {
+                    val m = members?.optJSONObject(j) ?: continue
+                    val u = m.optJSONObject("user") ?: m
+                    val uid = u.optStr("id") ?: m.optStr("userId") ?: continue
+                    val uname = u.optStr("username")
+                    if (selfUsername != null && uname != null && uname.equals(selfUsername, ignoreCase = true)) continue
+                    peerIds.add(uid)
+                    (u.optStr("displayName") ?: uname)?.let(peerNames::add)
+                }
+                val isGroup = ch.optBoolean("isGroup", false) || ch.optStr("ownerId") != null || (members?.length() ?: 0) > 2
+                val title = ch.optStr("name") ?: peerNames.joinToString(", ").ifBlank { if (isGroup) "그룹 메시지" else "다이렉트 메시지" }
+                add(com.backspace.mobile.data.DmChannelSummary(id = id, isGroup = isGroup, name = title, peerIds = peerIds))
+            }
+        }
+    }
+
+    suspend fun registerPushDevice(
+        token: String,
+        fcmToken: String,
+        deviceId: String?,
+        previousToken: String? = null,
+    ): Unit = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("token", fcmToken).put("platform", "android").apply {
+            if (!deviceId.isNullOrBlank()) put("deviceId", deviceId)
+            if (!previousToken.isNullOrBlank() && previousToken != fcmToken) put("previousToken", previousToken)
+        }.toString().toRequestBody(jsonMediaType)
+        val req = Request.Builder()
+            .url(apiUrl("users", "@me", "push-devices").build())
+            .header("Authorization", "Bearer $token")
+            .post(body)
+            .build()
+        executeForBody(req)
+    }
+
+    suspend fun unregisterPushDevice(token: String, fcmToken: String?, deviceId: String?): Unit = withContext(Dispatchers.IO) {
+        val urlBuilder = apiUrl("users", "@me", "push-devices")
+        val payload = JSONObject().apply {
+            if (!fcmToken.isNullOrBlank()) {
+                put("token", fcmToken)
+                urlBuilder.addQueryParameter("token", fcmToken)
+            }
+            if (!deviceId.isNullOrBlank()) {
+                put("deviceId", deviceId)
+                urlBuilder.addQueryParameter("deviceId", deviceId)
+            }
+        }
+        if (payload.length() == 0) return@withContext
+        val req = Request.Builder()
+            .url(urlBuilder.build())
+            .header("Authorization", "Bearer $token")
+            .delete(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+        executeForBody(req)
+    }
+
+    suspend fun getNotificationSettings(token: String): com.backspace.mobile.data.NotificationSettingsSnapshot = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(apiUrl("users", "@me", "notification-settings").build())
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        val json = JSONObject(executeForBody(req))
+        val settingsArr = json.optJSONArray("settings") ?: JSONArray()
+        val settings = buildList {
+            for (i in 0 until settingsArr.length()) {
+                val o = settingsArr.optJSONObject(i) ?: continue
+                parseChannelNotificationSetting(o)?.let(::add)
+            }
+        }
+        val dmArr = json.optJSONArray("dmSettings") ?: JSONArray()
+        val dmSettings = buildList {
+            for (i in 0 until dmArr.length()) {
+                val o = dmArr.optJSONObject(i) ?: continue
+                parseDmNotificationSetting(o)?.let(::add)
+            }
+        }
+        com.backspace.mobile.data.NotificationSettingsSnapshot(settings = settings, dmSettings = dmSettings)
+    }
+
+    suspend fun updateChannelNotificationSetting(
+        token: String,
+        channelId: String,
+        level: String? = null,
+        includeLevel: Boolean = false,
+        mute: String? = null,
+        includeMute: Boolean = false,
+    ): com.backspace.mobile.data.ChannelNotificationSetting = withContext(Dispatchers.IO) {
+        val payload = JSONObject().apply {
+            if (includeLevel) put("level", level ?: JSONObject.NULL)
+            if (includeMute) put("mute", mute ?: JSONObject.NULL)
+        }
+        val req = Request.Builder()
+            .url(apiUrl("channels", channelId, "notification-settings").build())
+            .header("Authorization", "Bearer $token")
+            .patch(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+        val json = JSONObject(executeForBody(req))
+        parseChannelNotificationSetting(json) ?: throw IOException("알림 설정 응답이 올바르지 않습니다")
+    }
+
+    suspend fun updateSpaceNotificationSetting(
+        token: String,
+        spaceId: String,
+        mute: String? = null,
+        includeMute: Boolean = true,
+    ): com.backspace.mobile.data.ChannelNotificationSetting = withContext(Dispatchers.IO) {
+        val payload = JSONObject().apply {
+            if (includeMute) put("mute", mute ?: JSONObject.NULL)
+        }
+        val req = Request.Builder()
+            .url(apiUrl("spaces", spaceId, "notification-settings").build())
+            .header("Authorization", "Bearer $token")
+            .patch(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+        val json = JSONObject(executeForBody(req))
+        parseChannelNotificationSetting(json) ?: throw IOException("알림 설정 응답이 올바르지 않습니다")
+    }
+
+    suspend fun updateDmNotificationSetting(
+        token: String,
+        dmChannelId: String,
+        mute: String?,
+    ): com.backspace.mobile.data.DmNotificationSetting = withContext(Dispatchers.IO) {
+        val payload = JSONObject().put("mute", mute ?: JSONObject.NULL)
+        val req = Request.Builder()
+            .url(apiUrl("dm", dmChannelId, "notification-settings").build())
+            .header("Authorization", "Bearer $token")
+            .patch(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+        val json = JSONObject(executeForBody(req))
+        parseDmNotificationSetting(json) ?: throw IOException("DM 알림 설정 응답이 올바르지 않습니다")
+    }
+
+    private fun parseChannelNotificationSetting(o: JSONObject): com.backspace.mobile.data.ChannelNotificationSetting? {
+        val spaceId = o.optStr("spaceId") ?: return null
+        val mutedUntil = if (!o.has("mutedUntil") || o.isNull("mutedUntil")) null else o.optLong("mutedUntil", -1L).takeIf { it > 0L }
+        return com.backspace.mobile.data.ChannelNotificationSetting(
+            spaceId = spaceId,
+            channelId = o.optStr("channelId"),
+            level = o.optStr("level"),
+            muted = o.optBoolean("muted", false),
+            mutedUntil = mutedUntil,
+            suppressEveryone = o.optBoolean("suppressEveryone", false),
+            suppressRoles = o.optBoolean("suppressRoles", false),
+            updatedAt = o.optLong("updatedAt", 0L),
+        )
+    }
+
+    private fun parseDmNotificationSetting(o: JSONObject): com.backspace.mobile.data.DmNotificationSetting? {
+        val dmChannelId = o.optStr("dmChannelId") ?: return null
+        val mutedUntil = if (!o.has("mutedUntil") || o.isNull("mutedUntil")) null else o.optLong("mutedUntil", -1L).takeIf { it > 0L }
+        return com.backspace.mobile.data.DmNotificationSetting(
+            dmChannelId = dmChannelId,
+            muted = o.optBoolean("muted", false),
+            mutedUntil = mutedUntil,
+            updatedAt = o.optLong("updatedAt", 0L),
+        )
+    }
+
     suspend fun joinSpaceFromChat(token: String, inviteCode: String): Unit = withContext(Dispatchers.IO) {
         val body = JSONObject().put("inviteCode", inviteCode).toString().toRequestBody(jsonMediaType)
         val request = Request.Builder().url(apiUrl("spaces", "join").build())

@@ -339,6 +339,12 @@ export const config = {
     offsiteCmd: envOptional('BACKUP_OFFSITE_CMD'),
     disabled: envBool('BACKUP_DISABLED', false),
   },
+  push: {
+    fcmServiceAccountPath: envOptional('FCM_SERVICE_ACCOUNT_PATH'),
+    fcmProjectId: envOptional('FCM_PROJECT_ID'),
+    fcmClientEmail: envOptional('FCM_CLIENT_EMAIL'),
+    fcmPrivateKey: envOptional('FCM_PRIVATE_KEY')?.replace(/\\n/g, '\n'),
+  },
 } as const;
 
 if (config.jwtSecret.length < 32) {

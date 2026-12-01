@@ -37,6 +37,7 @@ internal class DmUnreadConnection(
     private val onReady: () -> Unit,
     private val onFriendsChanged: () -> Unit,
     private val onVoicePresence: (VoicePresenceSnapshot) -> Unit = {},
+    private val onNotificationSettingsChanged: () -> Unit = {},
 ) {
     private val lock = Any()
     private var socket: WebSocket? = null
@@ -84,6 +85,7 @@ internal class DmUnreadConnection(
                     "channel_created", "channel_updated" -> handleChannelUpsert(webSocket, obj)
                     "channel_deleted" -> handleChannelDeleted(webSocket, obj)
                     "member_banned" -> handleSpaceRemoved(webSocket, obj)
+                    "notification_settings_updated", "dm_notification_settings_updated" -> onNotificationSettingsChanged()
                 }
             }
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = clearIfActive(webSocket)
@@ -417,10 +419,11 @@ internal class DmUnreadConnection(
                     u.str("displayName").ifEmpty { u.str("username") }.takeIf { it.isNotEmpty() }?.let(peerNames::add)
                 }
             }
-            val isGroup = ch.optBoolean("isGroup", false) || (members?.length() ?: 0) > 2
+            val isGroup = ch.optBoolean("isGroup", false) || ch.optStr("ownerId") != null || (members?.length() ?: 0) > 2
+            val title = ch.optStr("name") ?: peerNames.joinToString(", ").ifBlank { if (isGroup) "그룹 메시지" else "" }
             val last = ch.optJSONObject("lastMessage")
             val unread = counts?.optInt(id, 0)?.coerceAtLeast(0) ?: 0
-            next[id] = DmUnreadEntry(id, isGroup, peerIds, peerNames.joinToString(", "), unread, last?.optStr("id"), last?.rawStr("content"), last?.optStr("createdAt"))
+            next[id] = DmUnreadEntry(id, isGroup, peerIds, title, unread, last?.optStr("id"), last?.rawStr("content"), last?.optStr("createdAt"))
         }
         val snapshot = synchronized(lock) {
             if (webSocket !== socket) return
