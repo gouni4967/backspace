@@ -197,7 +197,7 @@ object BackspaceApi {
         executeForBody(request)
     }
 
-    suspend fun getIncomingFriendRequests(token: String): List<com.backspace.mobile.IncomingFriendRequest> = withContext(Dispatchers.IO) {
+    internal suspend fun getIncomingFriendRequests(token: String): List<com.backspace.mobile.IncomingFriendRequest> = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(apiUrl("social", "requests").build()).header("Authorization", "Bearer $token").get().build()
         val items = parseJsonArray(executeForBody(request), "requests")
         (0 until items.length()).mapNotNull { i ->
