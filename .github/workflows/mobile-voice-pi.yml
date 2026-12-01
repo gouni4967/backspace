@@ -1,0 +1,30 @@
+name: Backspace voice recovery Pi image
+on:
+  pull_request:
+    branches: [codex/android-app]
+    paths: ['.github/workflows/mobile-voice-pi.yml']
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish-preview:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/mobile-voice-check'
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build ARM64 image
+        env:
+          BACKSPACE_COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: |
+          docker buildx build --platform linux/arm64 --push \
+            --build-arg "BACKSPACE_COMMIT=$BACKSPACE_COMMIT" \
+            --tag "ghcr.io/gouni4967/backspace:voice-recovery-$BACKSPACE_COMMIT" .
