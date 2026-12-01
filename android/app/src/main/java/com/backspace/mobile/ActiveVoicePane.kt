@@ -117,6 +117,8 @@ internal class ActiveVoicePane(
         onVisibilityChanged()
     }
 
+    private data class Badge(val text: String, val fill: Int, val foreground: Int, val stroke: Int)
+
     fun render(
         state: VoiceUiState,
         tiles: List<VoiceParticipant>,
@@ -125,11 +127,11 @@ internal class ActiveVoicePane(
     ) {
         titleView.text = state.channelName?.takeIf { it.isNotBlank() } ?: "음성 채널"
         val (badgeText, badgeFill, badgeFg, badgeStroke) = when (state.phase) {
-            VoicePhase.CONNECTING -> listOf("연결 중", COLOR_SURFACE, COLOR_TEXT, COLOR_STROKE)
-            VoicePhase.CONNECTED -> listOf("참여 중 · ${tiles.size.coerceAtLeast(1)}명", COLOR_ACTIVE, COLOR_LAVENDER, COLOR_ACCENT)
-            VoicePhase.RECONNECTING -> listOf("재연결 중", COLOR_WARN_BG, COLOR_WARN, COLOR_WARN)
-            VoicePhase.ERROR -> listOf("연결 오류", COLOR_ERR_BG, COLOR_ERR_FG, COLOR_DANGER)
-            VoicePhase.IDLE -> listOf("대기", COLOR_SURFACE, COLOR_MUTED, COLOR_STROKE)
+            VoicePhase.CONNECTING -> Badge("연결 중", COLOR_SURFACE, COLOR_TEXT, COLOR_STROKE)
+            VoicePhase.CONNECTED -> Badge("참여 중 · ${tiles.size.coerceAtLeast(1)}명", COLOR_ACTIVE, COLOR_LAVENDER, COLOR_ACCENT)
+            VoicePhase.RECONNECTING -> Badge("재연결 중", COLOR_WARN_BG, COLOR_WARN, COLOR_WARN)
+            VoicePhase.ERROR -> Badge("연결 오류", COLOR_ERR_BG, COLOR_ERR_FG, COLOR_DANGER)
+            VoicePhase.IDLE -> Badge("대기", COLOR_SURFACE, COLOR_MUTED, COLOR_STROKE)
         }
         statusBadge.text = badgeText
         statusBadge.setTextColor(badgeFg)
