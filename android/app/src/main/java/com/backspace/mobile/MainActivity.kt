@@ -188,6 +188,7 @@ class MainActivity : AppCompatActivity() {
     private var dmEntries = emptyList<DmUnreadEntry>()
     private lateinit var homeUnreadDot: View
     private lateinit var dmChat: TextChatPane
+    private lateinit var settingsPane: UserSettingsPane
     private var dmRetry: kotlinx.coroutines.Job? = null
     private val dmConnection: DmUnreadConnection by lazy {
         DmUnreadConnection(BuildConfig.BASE_URL, BackspaceApi.httpClient,
@@ -334,9 +335,13 @@ class MainActivity : AppCompatActivity() {
             setTypeface(null, Typeface.BOLD)
             setTextColor(COLOR_TEXT)
         }
-        val logoutBtn = styledButton("로그아웃", COLOR_SURFACE) { logout() }
+        val settingsBtn = android.widget.ImageButton(this).apply {
+            setImageResource(R.drawable.ic_settings); contentDescription = "설정"
+            background = roundedBg(COLOR_SURFACE, 12); scaleType = android.widget.ImageView.ScaleType.CENTER
+            setOnClickListener { session?.let { settingsPane.open(it) } }
+        }
         header.addView(userTitleText, LinearLayout.LayoutParams(0, WRAP, 1f))
-        header.addView(logoutBtn, LinearLayout.LayoutParams(WRAP, WRAP))
+        header.addView(settingsBtn, LinearLayout.LayoutParams(dp(48), dp(48)))
 
         statusBannerText = TextView(this).apply {
             textSize = 12f
@@ -459,8 +464,8 @@ class MainActivity : AppCompatActivity() {
         }
         val navigationLayer = android.widget.FrameLayout(this)
         fun updateNavigation() {
-            val chatVisible = chatPane?.visibility == View.VISIBLE || (::dmChat.isInitialized && dmChat.visibility == View.VISIBLE)
-            navigationLayer.visibility = if (chatVisible) View.GONE else View.VISIBLE
+            val overlay = chatPane?.visibility == View.VISIBLE || (::dmChat.isInitialized && dmChat.visibility == View.VISIBLE) || (::settingsPane.isInitialized && settingsPane.visibility == View.VISIBLE)
+            navigationLayer.visibility = if (overlay) View.GONE else View.VISIBLE
         }
         val chat = TextChatPane(this, channelPane, ::loadSpaces, ::updateNavigation).also { chatPane = it }
         body.addView(rail, LinearLayout.LayoutParams(dp(64), MATCH).apply { marginEnd = dp(10) })
@@ -483,6 +488,8 @@ class MainActivity : AppCompatActivity() {
         content.addView(navigationLayer, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         content.addView(chat, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         content.addView(dmChat, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+        settingsPane = UserSettingsPane(this, ::applySessionUpdate, ::logout, ::updateNavigation)
+        content.addView(settingsPane, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         container.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { topMargin = dp(6) })
         container.addView(voiceCard, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(10) })
         return container
@@ -849,7 +856,13 @@ class MainActivity : AppCompatActivity() {
         VoiceSessionService.join(this, current.token, channel.id, channel.name, joinMuted || !channel.can(21))
     }
 
+    private fun applySessionUpdate(updated: AuthSession) {
+        val tokenChanged = session?.token != updated.token
+        session = updated; sessionStore.save(updated); userTitleText.text = updated.displayName
+        if (tokenChanged) restartDmConnection()
+    }
     private fun logout() {
+        if (::settingsPane.isInitialized) settingsPane.close()
         dmRequest++
         dmRetry?.cancel()
         dmConnection.stop()

@@ -232,6 +232,25 @@ object BackspaceApi {
         }
     }
 
+    suspend fun getMe(token: String): com.backspace.mobile.UserProfile = withContext(Dispatchers.IO) {
+        parseUserProfile(JSONObject(executeForBody(Request.Builder().url(apiUrl("users", "@me").build()).header("Authorization", "Bearer $token").get().build())))
+    }
+    suspend fun updateMe(token: String, payload: JSONObject): com.backspace.mobile.UserProfile = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(apiUrl("users", "@me").build()).header("Authorization", "Bearer $token").patch(payload.toString().toRequestBody(jsonMediaType)).build()
+        parseUserProfile(JSONObject(executeForBody(req)))
+    }
+    suspend fun changePassword(token: String, currentPassword: String, newPassword: String): String = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("currentPassword", currentPassword).put("newPassword", newPassword).toString().toRequestBody(jsonMediaType)
+        val req = Request.Builder().url(apiUrl("users", "@me", "change-password").build()).header("Authorization", "Bearer $token").post(body).build()
+        JSONObject(executeForBody(req)).optStr("token") ?: throw IOException("토큰 응답이 올바르지 않습니다")
+    }
+    private fun parseUserProfile(o: JSONObject) = com.backspace.mobile.UserProfile(
+        o.optStr("username").orEmpty(), o.optStr("displayName").orEmpty(), o.optStr("bio").orEmpty(),
+        o.optStr("status") ?: "online", o.optStr("customStatus").orEmpty(),
+        o.optBoolean("discoverable", true), o.optBoolean("showActivity", true),
+        o.optStr("homeInstance") != null && !o.optBoolean("federationHomeOrphaned", false),
+    )
+
     private fun apiUrl(vararg segs: String) = baseUrl.toHttpUrl().newBuilder().addPathSegment("api").apply { segs.forEach { addPathSegment(it) } }
     private fun parseMessage(o: JSONObject): com.backspace.mobile.data.MessageItem? {
         val id = o.optStr("id") ?: return null; val u = o.optJSONObject("user")
