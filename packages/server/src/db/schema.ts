@@ -807,3 +807,26 @@ export const personalStickers = sqliteTable('personal_stickers', {
   name: text('name').notNull(),
   createdAt: integer('created_at').notNull(),
 }, (table) => ({ pk: primaryKey({ columns: [table.userId, table.stickerId] }) }));
+
+export const dmNotificationSettings = sqliteTable('dm_notification_settings', {
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  dmChannelId: text('dm_channel_id').notNull().references(() => dmChannels.id, { onDelete: 'cascade' }),
+  muted: integer('muted').notNull().default(0),
+  mutedUntil: integer('muted_until'),
+  updatedAt: integer('updated_at').notNull(),
+}, (table) => ({
+  pk: primaryKey({ columns: [table.userId, table.dmChannelId] }),
+  userIdx: index('idx_dm_notification_settings_user_id').on(table.userId),
+}));
+
+export const pushDevices = sqliteTable('push_devices', {
+  token: text('token').primaryKey(),
+  userId: text('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  platform: text('platform').notNull().default('android'),
+  deviceId: text('device_id'),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+}, (table) => ({
+  userIdx: index('idx_push_devices_user_id').on(table.userId),
+  userDeviceIdx: index('idx_push_devices_user_device').on(table.userId, table.deviceId),
+}));

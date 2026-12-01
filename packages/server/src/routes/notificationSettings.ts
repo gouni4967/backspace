@@ -5,15 +5,17 @@ import {
   isNotificationLevel,
   isNotificationMuteDuration,
   NOTIFICATION_MUTE_DURATION_MS,
+  type DmNotificationSetting,
   type NotificationLevel,
   type NotificationMuteDuration,
   type NotificationSetting,
   type NotificationSettingsResponse,
+  type UpdateDmNotificationSettingRequest,
   type UpdateNotificationSettingRequest,
 } from '@backspace/shared';
 import { getDb, schema } from '../db/index.js';
 import { authenticate } from '../utils/auth.js';
-import { computePermissions, isMember, PermissionBits } from '../utils/permissions.js';
+import { computePermissions, isDmMember, isMember, PermissionBits } from '../utils/permissions.js';
 import { sendError } from '../utils/httpErrors.js';
 import { connectionManager } from '../ws/handler.js';
 
@@ -191,8 +193,66 @@ function canViewChannel(userId: string, spaceId: string, channelId: string): boo
   return (perms & PermissionBits.VIEW_CHANNEL) !== 0n || (perms & PermissionBits.ADMINISTRATOR) !== 0n;
 }
 
+type DmSettingRow = typeof schema.dmNotificationSettings.$inferSelect;
+
+export function rowToDmNotificationSetting(row: DmSettingRow): DmNotificationSetting {
+  return {
+    dmChannelId: row.dmChannelId,
+    muted: row.muted === 1,
+    mutedUntil: row.muted === 1 ? row.mutedUntil ?? null : null,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function parseDmUpdateBody(body: unknown): { ok: true; mute: NotificationMuteDuration | null } | { ok: false } {
+  if (typeof body !== 'object' || body === null || Array.isArray(body)) return { ok: false };
+  const input = body as Record<string, unknown>;
+  if (!Object.prototype.hasOwnProperty.call(input, 'mute')) return { ok: false };
+  const keys = Object.keys(input);
+  if (keys.length !== 1) return { ok: false };
+  if (input.mute !== null && !isNotificationMuteDuration(input.mute)) return { ok: false };
+  return { ok: true, mute: input.mute };
+}
+
+function storeDmSetting(
+  userId: string,
+  dmChannelId: string,
+  mute: NotificationMuteDuration | null,
+): DmNotificationSetting {
+  const db = getDb();
+  const t = schema.dmNotificationSettings;
+  return db.transaction(() => {
+    const existing = db.select().from(t)
+      .where(and(eq(t.userId, userId), eq(t.dmChannelId, dmChannelId)))
+      .get();
+    const now = Date.now();
+    const updatedAt = Math.max(now, (existing?.updatedAt ?? 0) + 1);
+    if (mute === null) {
+      if (existing) {
+        db.delete(t).where(and(eq(t.userId, userId), eq(t.dmChannelId, dmChannelId))).run();
+      }
+      return { dmChannelId, muted: false, mutedUntil: null, updatedAt };
+    }
+    const mutedUntil = mute === 'indefinite' ? null : now + NOTIFICATION_MUTE_DURATION_MS[mute];
+    const values = { muted: 1, mutedUntil, updatedAt };
+    if (existing) {
+      db.update(t).set(values)
+        .where(and(eq(t.userId, userId), eq(t.dmChannelId, dmChannelId)))
+        .run();
+    } else {
+      db.insert(t).values({ userId, dmChannelId, ...values }).run();
+    }
+    return { dmChannelId, muted: true, mutedUntil, updatedAt };
+  });
+}
+
 function respondWithSetting(reply: FastifyReply, userId: string, setting: NotificationSetting): FastifyReply {
   connectionManager.sendToUser(userId, { type: 'notification_settings_updated', setting });
+  return reply.code(200).send(setting);
+}
+
+function respondWithDmSetting(reply: FastifyReply, userId: string, setting: DmNotificationSetting): FastifyReply {
+  connectionManager.sendToUser(userId, { type: 'dm_notification_settings_updated', setting });
   return reply.code(200).send(setting);
 }
 
@@ -219,7 +279,16 @@ export async function notificationSettingsRoutes(app: FastifyInstance): Promise<
       settings.push(rowToNotificationSetting(row));
     }
 
-    const body: NotificationSettingsResponse = { settings };
+    const dmRows = db.select().from(schema.dmNotificationSettings)
+      .where(eq(schema.dmNotificationSettings.userId, request.userId))
+      .all();
+    const dmSettings: DmNotificationSetting[] = [];
+    for (const row of dmRows) {
+      if (!isDmMember(row.dmChannelId, request.userId)) continue;
+      dmSettings.push(rowToDmNotificationSetting(row));
+    }
+
+    const body: NotificationSettingsResponse = { settings, dmSettings };
     return reply.code(200).send(body);
   });
 
@@ -266,6 +335,28 @@ export async function notificationSettingsRoutes(app: FastifyInstance): Promise<
 
       const setting = storeSetting(request.userId, channel.spaceId, channelId, parsed);
       return respondWithSetting(reply, request.userId, setting);
+    },
+  );
+
+  // PATCH /api/dm/:dmChannelId/notification-settings: mute/unmute one 1-on-1 or group DM.
+  app.patch<{ Params: { dmChannelId: string }; Body: UpdateDmNotificationSettingRequest }>(
+    '/api/dm/:dmChannelId/notification-settings',
+    { preHandler: authenticate },
+    async (request, reply) => {
+      const { dmChannelId } = request.params;
+      const parsed = parseDmUpdateBody(request.body);
+      if (!parsed.ok) return sendError(reply, 400, 'validation_failed');
+
+      const db = getDb();
+      const dmChannel = db.select({ id: schema.dmChannels.id, deletedAt: schema.dmChannels.deletedAt })
+        .from(schema.dmChannels)
+        .where(eq(schema.dmChannels.id, dmChannelId))
+        .get();
+      if (!dmChannel || dmChannel.deletedAt !== null) return sendError(reply, 404, 'dm_not_found');
+      if (!isDmMember(dmChannelId, request.userId)) return sendError(reply, 403, 'not_dm_member');
+
+      const setting = storeDmSetting(request.userId, dmChannelId, parsed.mute);
+      return respondWithDmSetting(reply, request.userId, setting);
     },
   );
 }

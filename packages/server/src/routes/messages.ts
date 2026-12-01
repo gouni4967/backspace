@@ -21,6 +21,7 @@ import { deleteAttachmentFiles } from '../utils/fileCleanup.js';
 import { sendError } from '../utils/httpErrors.js';
 import { parseHistoryPage, selectHistoryPage, markHistoryPageHonoured } from '../utils/messagePaging.js';
 import { fetchEmbedsForMessages, resolveEmbeds, reResolveEmbeds, embedRowToEmbed } from '../utils/embedResolver.js';
+import { notifyChannelMessagePush } from '../utils/pushNotifications.js';
 import {
   isMusicBotConfigured,
   parseMusicCommand,
@@ -478,6 +479,12 @@ export async function messageRoutes(app: FastifyInstance): Promise<void> {
       type: 'message_created',
       message: messageWithUser,
     });
+
+    void notifyChannelMessagePush({
+      spaceId,
+      channelId: id,
+      message: messageWithUser,
+    }).catch(() => {});
 
     // Resolve embeds asynchronously after responding
     setImmediate(() => {

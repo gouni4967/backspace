@@ -124,3 +124,9 @@ site/sitemap.xml
 docs/superpowers/plans/2026-07-12-federation-security-remediation.md
 docs/superpowers/plans/2026-09-02-security-pass-master.md
 docs/superpowers/plans/2026-09-02-plan-e-remediation.md
+
+# Android local config & optional Firebase credentials (never commit)
+android/app/google-services.json
+android/local.properties
+android/.gradle/
+android/**/build/

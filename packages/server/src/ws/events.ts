@@ -30,6 +30,7 @@ import type { ErrorCode, ErrorDetails } from '@backspace/shared/src/errors';
 import { checkDmMessageCreate, checkDmMessageDelete, checkDmMessageEdit } from '../utils/dmMessageRules.js';
 import { consumeWsDmMessageCreate } from '../utils/dmMessageRateLimit.js';
 import { socketAddressOf } from './socketAddress.js';
+import { notifyChannelMessagePush } from '../utils/pushNotifications.js';
 
 /**
  * Re-evaluate SPEAK permission for all participants in voice channels
@@ -309,6 +310,12 @@ function handleMessageCreate(event: Record<string, unknown>, userId: string): vo
       type: 'message_created',
       message: messageWithUser,
     });
+
+    void notifyChannelMessagePush({
+      spaceId,
+      channelId,
+      message: messageWithUser,
+    }).catch(() => {});
 
     // Resolve embeds asynchronously
     setImmediate(() => {
