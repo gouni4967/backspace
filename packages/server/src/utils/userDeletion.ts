@@ -159,6 +159,8 @@ export function tombstoneUser(uid: string, options?: TombstoneOptions): string[]
       .run();
 
     // Conditional deletes for tables that may reference userId
+    try { tx.delete(schema.pushDevices).where(eq(schema.pushDevices.userId, uid)).run(); } catch { /* table may not exist */ }
+    try { tx.delete(schema.dmNotificationSettings).where(eq(schema.dmNotificationSettings.userId, uid)).run(); } catch { /* table may not exist */ }
     try { tx.delete(schema.bans).where(eq(schema.bans.userId, uid)).run(); } catch { /* table may not exist */ }
     try { tx.delete(schema.joinRequests).where(eq(schema.joinRequests.userId, uid)).run(); } catch { /* table may not exist */ }
     try { tx.delete(schema.voiceRestrictions).where(eq(schema.voiceRestrictions.userId, uid)).run(); } catch { /* table may not exist */ }

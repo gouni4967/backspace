@@ -22,12 +22,18 @@ import android.widget.TextView
 import java.util.Locale
 
 data class HomeFriend(val name: String, val username: String, val status: String?, val id: String, val unread: Boolean = false, val bio: String? = null, val avatar: String? = null)
+data class HomeGroupDm(val id: String, val name: String, val memberCount: Int, val unread: Boolean = false)
 
 class FriendHomePane(
-    context: Context, private val onAddFriend: () -> Unit, private val onRefresh: () -> Unit, private val onFriend: (HomeFriend) -> Unit,
+    context: Context,
+    private val onAddFriend: () -> Unit,
+    private val onRefresh: () -> Unit,
+    private val onFriend: (HomeFriend) -> Unit,
+    private val onGroupDm: (HomeGroupDm) -> Unit = {},
 ) : LinearLayout(context) {
     private data class StatusMeta(val key: String, val label: String, val dot: Int, val bg: Int, val fg: Int)
     private var allFriends: List<HomeFriend> = emptyList()
+    private var allGroupDms: List<HomeGroupDm> = emptyList()
     private var isLoading = false
     private var currentError: String? = null
     private var query = ""
@@ -37,6 +43,8 @@ class FriendHomePane(
     private val errorText = label("", 14f, ERR_TEXT)
     private val errorCard = LinearLayout(context)
     private val loadingRow = LinearLayout(context)
+    private val groupHeader = label("그룹 메시지", 12f, TEXT_MUTED, bold = true).apply { visibility = View.GONE }
+    private val groupContainer = LinearLayout(context).apply { orientation = VERTICAL; visibility = View.GONE }
     private val sectionHeader = label("전체 친구 · 0명", 12f, TEXT_MUTED, bold = true)
     private val listContainer = LinearLayout(context).apply { orientation = VERTICAL }
 
@@ -94,9 +102,10 @@ class FriendHomePane(
             addView(ProgressBar(context).apply { indeterminateTintList = ColorStateList.valueOf(TEAL) }, LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(12) })
             addView(label("친구 목록을 불러오는 중...", 14f, TEXT_SECONDARY))
         }
+        groupHeader.setPadding(dp(2), dp(4), dp(2), dp(8))
         sectionHeader.setPadding(dp(2), dp(4), dp(2), dp(8))
         val content = LinearLayout(context).apply {
-            orientation = VERTICAL; addView(errorCard); addView(loadingRow); addView(sectionHeader); addView(listContainer)
+            orientation = VERTICAL; addView(errorCard); addView(loadingRow); addView(groupHeader); addView(groupContainer); addView(sectionHeader); addView(listContainer)
         }
         val scrollView = ScrollView(context).apply {
             isFillViewport = true; clipToPadding = false; overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
@@ -106,8 +115,8 @@ class FriendHomePane(
         addView(scrollView, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
     }
 
-    fun render(friends: List<HomeFriend>, loading: Boolean, error: String?) {
-        allFriends = friends; isLoading = loading; currentError = error
+    fun render(friends: List<HomeFriend>, loading: Boolean, error: String?, groupDms: List<HomeGroupDm> = allGroupDms) {
+        allFriends = friends; allGroupDms = groupDms; isLoading = loading; currentError = error
         val online = allFriends.count { statusOf(it.status).key == "online" }
         countView.text = if (isLoading && allFriends.isEmpty()) "동기화 중..." else "전체 ${allFriends.size}명 · 온라인 ${online}명"
         loadingRow.visibility = if (isLoading) View.VISIBLE else View.GONE
@@ -118,6 +127,17 @@ class FriendHomePane(
 
     private fun updateList() {
         val q = query.trim(); val qHandle = q.trimStart('@')
+        val filteredGroups = if (q.isEmpty()) allGroupDms else allGroupDms.filter { it.name.contains(q, ignoreCase = true) }
+        groupContainer.removeAllViews()
+        if (filteredGroups.isNotEmpty()) {
+            groupHeader.text = "그룹 메시지 · ${filteredGroups.size}개"
+            groupHeader.visibility = View.VISIBLE
+            groupContainer.visibility = View.VISIBLE
+            filteredGroups.sortedByDescending { it.unread }.forEach { groupContainer.addView(buildGroupRow(it)) }
+        } else {
+            groupHeader.visibility = View.GONE
+            groupContainer.visibility = View.GONE
+        }
         val filtered = if (q.isEmpty()) allFriends else allFriends.filter { f ->
             val h = f.username.trim().trimStart('@')
             f.name.contains(q, ignoreCase = true) || "@$h".contains(q, ignoreCase = true) || (qHandle.isNotEmpty() && h.contains(qHandle, ignoreCase = true))
@@ -129,6 +149,36 @@ class FriendHomePane(
             return
         }
         filtered.sortedByDescending { it.unread }.forEach { listContainer.addView(buildFriendRow(it)) }
+    }
+
+    private fun buildGroupRow(group: HomeGroupDm): View {
+        val displayName = group.name.trim().ifEmpty { "그룹 메시지" }
+        val avatar = label(initialsOf(displayName, "GR"), 14f, TEAL_SOFT, bold = true).apply {
+            gravity = Gravity.CENTER; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            background = oval(AVATAR_TINTS[(group.id.hashCode() and 0x7FFFFFFF) % AVATAR_TINTS.size], AVATAR_RING, 1)
+        }
+        return LinearLayout(context).apply {
+            orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; minimumHeight = dp(64)
+            background = RippleDrawable(ColorStateList.valueOf(0x2EC4B5FD), roundRect(CARD, BORDER, 16f), roundRect(CARD, null, 16f))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = lp(LayoutParams.MATCH_PARENT, bottom = 10)
+            isClickable = true; isFocusable = true
+            contentDescription = "$displayName, 그룹 메시지${if (group.unread) ", 읽지 않은 메시지 있음" else ""}"
+            setOnClickListener { onGroupDm(group) }
+            addView(avatar, LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) })
+            addView(LinearLayout(context).apply {
+                orientation = VERTICAL; layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }
+                addView(label(displayName, 15f, TEXT_PRIMARY, bold = true, singleLine = true))
+                addView(label("그룹 메시지 · ${group.memberCount}명", 12f, TEXT_SECONDARY, singleLine = true), lp(LayoutParams.MATCH_PARENT, top = 2))
+            })
+            if (group.unread) addView(View(context).apply {
+                background = oval(TEAL, TEAL, 0); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) })
+            addView(label("그룹", 11f, TEAL_SOFT, bold = true, singleLine = true).apply {
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                background = roundRect(0xFF26233D.toInt(), null, 999f); setPadding(dp(8), dp(4), dp(8), dp(4))
+            })
+        }
     }
 
     private fun buildFriendRow(friend: HomeFriend): View {

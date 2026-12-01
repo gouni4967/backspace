@@ -121,6 +121,10 @@ export async function userRoutes(app: FastifyInstance): Promise<void> {
 
     const newHash = await hashPassword(newPassword);
     db.update(schema.users).set({ passwordHash: newHash, passwordChangedAt: Date.now() }).where(eq(schema.users.id, request.userId)).run();
+    // Revoke registered push tokens alongside JWT revocation; active mobile sessions re-register with the new token.
+    try {
+      db.delete(schema.pushDevices).where(eq(schema.pushDevices.userId, request.userId)).run();
+    } catch { /* table may not exist in legacy unit-test DBs */ }
 
     // Issue fresh JWT
     const token = signJwt({ userId: user.id, username: user.username });

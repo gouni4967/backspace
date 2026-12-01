@@ -398,8 +398,44 @@ export interface UpdateNotificationSettingRequest {
   mute?: NotificationMuteDuration | null;
 }
 
+export interface DmNotificationSetting {
+  dmChannelId: string;
+  muted: boolean;
+  mutedUntil: number | null;
+  updatedAt: number;
+}
+
+export interface UpdateDmNotificationSettingRequest {
+  mute: NotificationMuteDuration | null;
+}
+
 export interface NotificationSettingsResponse {
   settings: NotificationSetting[];
+  dmSettings?: DmNotificationSetting[];
+}
+
+export type PushPlatform = 'android';
+
+export interface RegisterPushDeviceRequest {
+  token: string;
+  platform?: PushPlatform;
+  deviceId?: string;
+  previousToken?: string;
+}
+
+export interface RegisterPushDeviceResponse {
+  registered: true;
+  platform: PushPlatform;
+  updatedAt: number;
+}
+
+export interface UnregisterPushDeviceRequest {
+  token?: string;
+  deviceId?: string;
+}
+
+export interface UnregisterPushDeviceResponse {
+  removed: number;
 }
 
 /** Whether a stored mute is in force at `now`. */
@@ -802,6 +838,7 @@ export type ServerEvent =
   // any of their sessions here). A setting with level null and not muted was
   // cleared. See docs/systems/websocket.md.
   | { type: 'notification_settings_updated'; setting: NotificationSetting }
+  | { type: 'dm_notification_settings_updated'; setting: DmNotificationSetting }
   | { type: 'mark_unread'; channelId: string; messageId: string }
   | { type: 'embeds_resolved'; messageId: string; channelId: string; embeds: Embed[] }
   | { type: 'dm_embeds_resolved'; messageId: string; dmChannelId: string; embeds: Embed[] }

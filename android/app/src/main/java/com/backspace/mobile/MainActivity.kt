@@ -1,6 +1,7 @@
 package com.backspace.mobile
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -27,9 +28,12 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.backspace.mobile.data.AuthSession
 import com.backspace.mobile.data.ChannelItem
+import com.backspace.mobile.data.PushNotificationTarget
 import com.backspace.mobile.data.SessionStore
 import com.backspace.mobile.data.SpaceItem
 import com.backspace.mobile.net.BackspaceApi
+import com.backspace.mobile.push.ActiveConversationTracker
+import com.backspace.mobile.push.PushManager
 import com.backspace.mobile.voice.VoiceParticipant
 import com.backspace.mobile.voice.VoicePhase
 import com.backspace.mobile.voice.VoiceScreenShareTile
@@ -47,6 +51,8 @@ class MainActivity : AppCompatActivity() {
     private var categories: List<com.backspace.mobile.data.CategoryItem> = emptyList(); private var channels: List<ChannelItem> = emptyList()
     private var channelsLoading = false; private var channelsError: String? = null; private var spacesReqId = 0; private var detailReqId = 0; private var chatPane: TextChatPane? = null
     private var pendingJoinChannel: ChannelItem? = null
+    private var pendingNotificationTarget: PushNotificationTarget? = null
+    private var notifOpenReqId = 0
     private var voiceState: VoiceUiState = VoiceUiState()
     private var voicePresence: VoicePresenceSnapshot = VoicePresenceSnapshot()
     private val spaceMemberNamesBySpace = LinkedHashMap<String, Map<String, String>>()
@@ -72,6 +78,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var muteButton: Button
     private lateinit var leaveButton: Button
 
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            PushManager.ensureChannel(this)
+            session?.token?.let { PushManager.syncRegistration(applicationContext, it) }
+        }
+    }
+
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
@@ -96,10 +111,23 @@ class MainActivity : AppCompatActivity() {
         observeVoiceState()
         renderAuthMode()
         checkForApkUpdate()
+        PushManager.ensureChannel(this)
+        pendingNotificationTarget = PushManager.parseIntentTarget(intent)
         if (session != null) {
+            maybeRequestNotificationPermission(autoOnly = true)
+            session?.token?.let { PushManager.syncRegistration(applicationContext, it) }
             loadSpaces()
             showFriendHome()
+            consumePendingNotificationTarget()
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val target = PushManager.parseIntentTarget(intent) ?: return
+        pendingNotificationTarget = target
+        if (session != null) consumePendingNotificationTarget()
     }
 
     override fun onRestoreInstanceState(savedInstanceState: Bundle) {
@@ -229,6 +257,10 @@ class MainActivity : AppCompatActivity() {
                     renderActiveVoice()
                 }
             } },
+            onNotificationSettingsChanged = { runOnUiThread {
+                dmChat.refreshNotificationState()
+                chatPane?.refreshNotificationState()
+            } },
             onRetry = { runOnUiThread {
                 if (session != null && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && dmRetry?.isActive != true) {
                     dmRetry = lifecycleScope.launch {
@@ -244,10 +276,15 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        session?.token?.let(dmConnection::start)
+        ActiveConversationTracker.setForeground(true)
+        session?.token?.let {
+            dmConnection.start(it)
+            PushManager.syncRegistration(applicationContext, it)
+        }
     }
 
     override fun onStop() {
+        ActiveConversationTracker.setForeground(false)
         if (::activeVoicePane.isInitialized) activeVoicePane.releaseRenderers()
         dmRetry?.cancel()
         dmConnection.stop()
@@ -261,8 +298,97 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshHomeBadges() {
         val unreadPeers = dmEntries.filter { !it.isGroup && it.unreadCount > 0 }.flatMap { it.peerIds }.toSet()
-        friendHome.render(friends.map { it.copy(unread = it.id in unreadPeers) }, friendsLoading, friendsError)
-        homeUnreadDot.visibility = if (friends.any { it.id in unreadPeers }) View.VISIBLE else View.GONE
+        val groupDms = dmEntries.filter { it.isGroup }.map {
+            HomeGroupDm(
+                id = it.dmId,
+                name = it.peerName.ifBlank { "그룹 메시지" },
+                memberCount = (it.peerIds.size + 1).coerceAtLeast(2),
+                unread = it.unreadCount > 0,
+            )
+        }
+        friendHome.render(friends.map { it.copy(unread = it.id in unreadPeers) }, friendsLoading, friendsError, groupDms)
+        val hasUnread = friends.any { it.id in unreadPeers } || groupDms.any { it.unread }
+        homeUnreadDot.visibility = if (hasUnread) View.VISIBLE else View.GONE
+    }
+
+    private fun openGroupDm(group: HomeGroupDm) {
+        val current = session ?: return
+        dmRequest++
+        dmChat.open(
+            current.token,
+            null,
+            ChannelItem(id = group.id, name = group.name, type = "dm", myPermissions = "1"),
+            profile = null,
+            onRead = { channelId, messageId -> dmConnection.ack(channelId, messageId) },
+        )
+    }
+
+    private fun maybeRequestNotificationPermission(autoOnly: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        if (autoOnly && PushManager.wasPermissionPrompted(this)) return
+        PushManager.markPermissionPrompted(this)
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    private fun consumePendingNotificationTarget() {
+        val target = pendingNotificationTarget ?: return
+        val current = session ?: return
+        pendingNotificationTarget = null
+        val reqId = ++notifOpenReqId
+        if (::settingsPane.isInitialized) settingsPane.close()
+        roomSheet?.dismiss()
+        if (::activeVoicePane.isInitialized) activeVoicePane.close()
+
+        when (target.conversationType) {
+            "dm", "group_dm" -> {
+                showFriendHome()
+                lifecycleScope.launch {
+                    val dms = runCatching { BackspaceApi.getDmChannels(current.token, current.username) }.getOrNull()
+                    if (reqId != notifOpenReqId || session?.token != current.token) return@launch
+                    val matched = dms?.firstOrNull { it.id == target.conversationId }
+                    if (matched == null) {
+                        android.widget.Toast.makeText(this@MainActivity, "대화에 접근할 수 없습니다", android.widget.Toast.LENGTH_SHORT).show()
+                        return@launch
+                    }
+                    val profile = if (!matched.isGroup) {
+                        friends.firstOrNull { it.id in matched.peerIds }
+                    } else {
+                        null
+                    }
+                    dmChat.open(
+                        current.token,
+                        null,
+                        ChannelItem(id = matched.id, name = profile?.name ?: matched.name, type = "dm", myPermissions = "1"),
+                        profile = profile,
+                        onRead = { channelId, messageId -> dmConnection.ack(channelId, messageId) },
+                    )
+                }
+            }
+            "channel", "voice_channel" -> {
+                val sid = target.spaceId ?: return
+                showChannelNavigation()
+                selectedSpaceId = sid
+                renderSpaces()
+                lifecycleScope.launch {
+                    val detail = runCatching { BackspaceApi.getSpaceDetail(current.token, sid) }.getOrNull()
+                    if (reqId != notifOpenReqId || session?.token != current.token) return@launch
+                    val channel = detail?.channels?.firstOrNull { it.id == target.conversationId }
+                    if (channel == null) {
+                        android.widget.Toast.makeText(this@MainActivity, "채널에 접근할 수 없습니다", android.widget.Toast.LENGTH_SHORT).show()
+                        return@launch
+                    }
+                    categories = detail.categories
+                    channels = detail.channels
+                    if (detail.members.isNotEmpty()) {
+                        spaceMemberNamesBySpace[sid] = detail.members.associate { it.userId to it.name }
+                    }
+                    renderChannels()
+                    dmChat.close()
+                    chatPane?.open(current.token, sid, channel)
+                }
+            }
+        }
     }
 
     private fun openFriendDm(friend: HomeFriend) {
@@ -524,7 +650,7 @@ class MainActivity : AppCompatActivity() {
             val overlay = chatPane?.visibility == View.VISIBLE || (::dmChat.isInitialized && dmChat.visibility == View.VISIBLE) || (::settingsPane.isInitialized && settingsPane.visibility == View.VISIBLE)
             navigationLayer.visibility = if (overlay) View.GONE else View.VISIBLE
         }
-        val chat = TextChatPane(this, channelPane, ::loadSpaces, ::updateNavigation).also { chatPane = it }
+        val chat = TextChatPane(this, channelPane, ::loadSpaces, ::updateNavigation, onEnsureNotificationPermission = { maybeRequestNotificationPermission(autoOnly = false) }).also { chatPane = it }
         body.addView(rail, LinearLayout.LayoutParams(dp(64), MATCH).apply { marginEnd = dp(10) })
         val pane = android.widget.FrameLayout(this)
         channelNavigation = LinearLayout(this).apply {
@@ -533,10 +659,10 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
             addView(channelPane, LinearLayout.LayoutParams(0, MATCH, 1f))
         }
-        friendHome = FriendHomePane(this, ::addHomeFriend, ::loadFriends, ::openFriendDm)
+        friendHome = FriendHomePane(this, ::addHomeFriend, ::loadFriends, ::openFriendDm, ::openGroupDm)
         pane.addView(channelNavigation, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         pane.addView(friendHome, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
-        dmChat = TextChatPane(this, friendHome, ::loadSpaces, ::updateNavigation)
+        dmChat = TextChatPane(this, friendHome, ::loadSpaces, ::updateNavigation, onEnsureNotificationPermission = { maybeRequestNotificationPermission(autoOnly = false) })
         body.addView(pane, LinearLayout.LayoutParams(0, MATCH, 1f))
         val content = android.widget.FrameLayout(this)
         navigationLayer.addView(body, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
@@ -621,9 +747,12 @@ class MainActivity : AppCompatActivity() {
                     passwordInput.text.clear()
                     loginStatusText.text = ""
                     renderAuthMode()
+                    maybeRequestNotificationPermission(autoOnly = true)
+                    PushManager.syncRegistration(applicationContext, auth.token)
                     loadSpaces()
                     session?.token?.let(dmConnection::start)
                     showFriendHome()
+                    consumePendingNotificationTarget()
                 }
                 .onFailure { err ->
                     loginStatusText.text = err.message ?: "로그인에 실패했습니다"
@@ -1061,9 +1190,16 @@ class MainActivity : AppCompatActivity() {
     private fun applySessionUpdate(updated: AuthSession) {
         val tokenChanged = session?.token != updated.token
         session = updated; sessionStore.save(updated); userTitleText.text = updated.displayName
-        if (tokenChanged) restartDmConnection()
+        if (tokenChanged) {
+            restartDmConnection()
+            PushManager.syncRegistration(applicationContext, updated.token, force = true)
+        }
     }
     private fun logout() {
+        val previousToken = session?.token
+        pendingNotificationTarget = null
+        notifOpenReqId++
+        PushManager.unregisterOnLogout(applicationContext, previousToken)
         if (::settingsPane.isInitialized) settingsPane.close()
         dmRequest++
         dmRetry?.cancel()
