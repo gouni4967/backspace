@@ -32,9 +32,11 @@ import com.backspace.mobile.data.SpaceItem
 import com.backspace.mobile.net.BackspaceApi
 import com.backspace.mobile.voice.VoiceParticipant
 import com.backspace.mobile.voice.VoicePhase
+import com.backspace.mobile.voice.VoiceScreenShareTile
 import com.backspace.mobile.voice.VoiceSessionService
 import com.backspace.mobile.voice.VoiceStateStore
 import com.backspace.mobile.voice.VoiceUiState
+import com.backspace.mobile.voice.VoiceVolumeStore
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
@@ -246,9 +248,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        if (::activeVoicePane.isInitialized) activeVoicePane.releaseRenderers()
         dmRetry?.cancel()
         dmConnection.stop()
         super.onStop()
+    }
+
+    override fun onDestroy() {
+        if (::activeVoicePane.isInitialized) activeVoicePane.dispose()
+        super.onDestroy()
     }
 
     private fun refreshHomeBadges() {
@@ -545,6 +553,9 @@ class MainActivity : AppCompatActivity() {
             onHangUp = { leaveActiveVoice() },
             onOpenChat = { openActiveVoiceChat() },
             onVisibilityChanged = { renderVoiceBar() },
+            onRemoteAudioMixChanged = { volumeKey, trackType, volumePercent, muted ->
+                VoiceSessionService.setRemoteAudioMix(this, volumeKey, trackType, volumePercent, muted)
+            },
         )
         content.addView(activeVoicePane, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         container.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { topMargin = dp(6) })
@@ -924,6 +935,10 @@ class MainActivity : AppCompatActivity() {
                 append("참여자: ")
                 append(names.joinToString(", "))
             }
+            if (voiceState.screenShareTiles.isNotEmpty()) {
+                if (isNotEmpty()) append(" · ")
+                append("화면 공유 ${voiceState.screenShareTiles.size}개")
+            }
             voiceState.message?.takeIf { it.isNotBlank() }?.let {
                 if (isNotEmpty()) append("\n")
                 append(it)
@@ -946,10 +961,12 @@ class MainActivity : AppCompatActivity() {
         if (activeVoicePane.visibility != View.VISIBLE) return
         val channelId = voiceState.channelId
         val resolvedTiles = resolvedActiveParticipantTiles()
+        val resolvedShares = resolvedActiveScreenShareTiles()
         val prejoin = channelId?.let { prejoinParticipantNames(it, activeVoiceSpaceId ?: voicePresence.channelToSpace[it]) }.orEmpty()
         activeVoicePane.render(
             state = voiceState,
             tiles = resolvedTiles,
+            screenShares = resolvedShares,
             prejoinNames = prejoin,
             canOpenChat = resolveActiveVoiceTarget() != null,
         )
@@ -994,6 +1011,18 @@ class MainActivity : AppCompatActivity() {
                 voicePresence.resolveName(channelId, uid, extra, fallback = tile.name)
             } ?: tile.name
             if (resolved == tile.name) tile else tile.copy(name = resolved)
+        }
+    }
+
+    private fun resolvedActiveScreenShareTiles(): List<VoiceScreenShareTile> {
+        val channelId = voiceState.channelId
+        val sid = activeVoiceSpaceId ?: channelId?.let(voicePresence.channelToSpace::get)
+        val extra = sid?.let(spaceMemberNamesBySpace::get).orEmpty()
+        return voiceState.screenShareTiles.map { share ->
+            val resolved = share.userId?.let { uid ->
+                voicePresence.resolveName(channelId, uid, extra, fallback = share.ownerName)
+            } ?: share.ownerName
+            if (resolved == share.ownerName) share else share.copy(ownerName = resolved)
         }
     }
 
@@ -1050,6 +1079,7 @@ class MainActivity : AppCompatActivity() {
         refreshHomeBadges()
         VoiceSessionService.leave(this)
         sessionStore.clear()
+        VoiceVolumeStore(this).clearAll()
         session = null
         spaces = emptyList()
         spacesReqId++; detailReqId++; chatPane?.close(); categories = emptyList(); channels = emptyList(); channelsLoading = false; channelsError = null

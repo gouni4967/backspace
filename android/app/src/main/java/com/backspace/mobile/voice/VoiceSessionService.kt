@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -19,7 +20,12 @@ import com.backspace.mobile.net.BackspaceApi
 import io.livekit.android.LiveKit
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
+import io.livekit.android.renderer.TextureViewRenderer
 import io.livekit.android.room.Room
+import io.livekit.android.room.track.RemoteAudioTrack
+import io.livekit.android.room.track.RemoteTrackPublication
+import io.livekit.android.room.track.RemoteVideoTrack
+import io.livekit.android.room.track.Track
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -40,14 +46,36 @@ import org.json.JSONObject
 class VoiceSessionService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    private data class BoundRenderer(
+        val sessionId: Long,
+        val trackSid: String?,
+        val track: RemoteVideoTrack?,
+        val initialized: Boolean,
+    )
+
+    private lateinit var volumeStore: VoiceVolumeStore
+
     private var sessionJob: Job? = null
     private var pingJob: Job? = null
     private var roomEventsJob: Job? = null
     private var webSocket: WebSocket? = null
     private var room: Room? = null
+    private var activeSessionId: Long = 0L
     private var activeChannelId: String? = null
     private var activeChannelName: String? = null
     private var muted: Boolean = false
+
+    private val remoteScreenVideoTracks = LinkedHashMap<String, RemoteVideoTrack>()
+    private val remoteAudioTracksByKey = LinkedHashMap<Pair<String, RemoteAudioTrackType>, MutableMap<String, RemoteAudioTrack>>()
+    private val appliedGainsByTrackSid = HashMap<String, Double>()
+    private val failedTrackReasons = HashMap<String, String>()
+    private val attachedRenderers = LinkedHashMap<TextureViewRenderer, BoundRenderer>()
+
+    override fun onCreate() {
+        super.onCreate()
+        volumeStore = VoiceVolumeStore(applicationContext)
+        activeInstance = this
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -88,18 +116,22 @@ class VoiceSessionService : Service() {
     override fun onDestroy() {
         sessionJob?.cancel()
         teardownSession(sendLeave = true)
+        if (activeInstance === this) activeInstance = null
         serviceScope.cancel()
         super.onDestroy()
     }
 
     private suspend fun joinChannel(token: String, channelId: String, channelName: String, startMuted: Boolean) {
         teardownSession(sendLeave = true)
+        val sessionId = ++sessionCounter
+        activeSessionId = sessionId
         activeChannelId = channelId
         activeChannelName = channelName
         muted = startMuted
 
         VoiceStateStore.update {
             VoiceUiState(
+                sessionId = sessionId,
                 phase = VoicePhase.CONNECTING,
                 channelId = channelId,
                 channelName = channelName,
@@ -123,7 +155,7 @@ class VoiceSessionService : Service() {
 
             lkRoom.connect(lk.url, lk.token)
             lkRoom.localParticipant.setMicrophoneEnabled(!startMuted)
-            refreshParticipants(lkRoom)
+            refreshRoomState(lkRoom)
 
             VoiceStateStore.update {
                 it.copy(
@@ -228,7 +260,7 @@ class VoiceSessionService : Service() {
         if (room !== lkRoom) return
         when (event) {
             is RoomEvent.Connected -> {
-                refreshParticipants(lkRoom)
+                refreshRoomState(lkRoom)
                 VoiceStateStore.update { it.copy(phase = VoicePhase.CONNECTED, message = null) }
                 updateNotification(activeChannelName.orEmpty(), if (muted) "연결됨 · 음소거" else "연결됨 · 마이크 켜짐")
             }
@@ -239,22 +271,53 @@ class VoiceSessionService : Service() {
             }
 
             is RoomEvent.Reconnected -> {
-                refreshParticipants(lkRoom)
+                appliedGainsByTrackSid.clear()
+                refreshRoomState(lkRoom)
                 VoiceStateStore.update { it.copy(phase = VoicePhase.CONNECTED, message = null) }
                 updateNotification(activeChannelName.orEmpty(), if (muted) "연결됨 · 음소거" else "연결됨 · 마이크 켜짐")
             }
 
+            is RoomEvent.TrackSubscribed -> {
+                failedTrackReasons.remove(event.publication.sid)
+                refreshRoomState(lkRoom)
+            }
+
+            is RoomEvent.TrackUnsubscribed -> {
+                detachRenderersForTrack(event.publications.sid, event.track as? RemoteVideoTrack)
+                appliedGainsByTrackSid.remove(event.publications.sid)
+                refreshRoomState(lkRoom)
+            }
+
+            is RoomEvent.TrackUnpublished -> {
+                failedTrackReasons.remove(event.publication.sid)
+                detachRenderersForTrack(event.publication.sid, event.publication.track as? RemoteVideoTrack)
+                appliedGainsByTrackSid.remove(event.publication.sid)
+                refreshRoomState(lkRoom)
+            }
+
+            is RoomEvent.TrackSubscriptionFailed -> {
+                failedTrackReasons[event.sid] = formatSubscriptionError(event.exception)
+                refreshRoomState(lkRoom)
+            }
+
+            is RoomEvent.ParticipantDisconnected -> {
+                event.participant.trackPublications.values.forEach { pub ->
+                    failedTrackReasons.remove(pub.sid)
+                    appliedGainsByTrackSid.remove(pub.sid)
+                    detachRenderersForTrack(pub.sid, pub.track as? RemoteVideoTrack)
+                }
+                refreshRoomState(lkRoom)
+            }
+
             is RoomEvent.ParticipantConnected,
-            is RoomEvent.ParticipantDisconnected,
             is RoomEvent.ActiveSpeakersChanged,
             is RoomEvent.TrackMuted,
             is RoomEvent.TrackUnmuted,
             is RoomEvent.TrackPublished,
-            is RoomEvent.TrackUnpublished,
-            is RoomEvent.TrackSubscribed,
-            is RoomEvent.TrackUnsubscribed,
+            is RoomEvent.TrackStreamStateChanged,
+            is RoomEvent.TrackSubscriptionPermissionChanged,
             is RoomEvent.ParticipantNameChanged -> {
-                refreshParticipants(lkRoom)
+                refreshRoomState(lkRoom)
             }
 
             is RoomEvent.Disconnected -> {
@@ -268,7 +331,12 @@ class VoiceSessionService : Service() {
         }
     }
 
-    private fun refreshParticipants(lkRoom: Room) {
+    private fun refreshRoomState(lkRoom: Room) {
+        val nextVideoTracks = LinkedHashMap<String, RemoteVideoTrack>()
+        val nextAudioTracks = LinkedHashMap<Pair<String, RemoteAudioTrackType>, MutableMap<String, RemoteAudioTrack>>()
+        val activeAudioSids = HashSet<String>()
+        val shareTiles = mutableListOf<VoiceScreenShareTile>()
+
         val tiles = buildList {
             val local = lkRoom.localParticipant
             val localRawId = local.identity?.value.orEmpty()
@@ -278,30 +346,350 @@ class VoiceSessionService : Service() {
                 VoiceParticipant(
                     identity = localRawId.ifBlank { "local" },
                     userId = localUserId,
+                    volumeKey = VoiceVolumeStore.volumeKeyFor(localUserId, localRawId, local.sid.value),
                     name = localName,
                     isLocal = true,
                     isMuted = localMuted,
                     isSpeaking = local.isSpeaking && !localMuted,
+                    hasMicTrack = false,
                 )
             )
             lkRoom.remoteParticipants.values.forEach { remote ->
                 val rawId = remote.identity?.value.orEmpty()
                 val (uid, label) = parseIdentity(rawId, remote.name, "참여자")
-                val remoteMuted = !remote.isMicrophoneEnabled()
+                val volumeKey = VoiceVolumeStore.volumeKeyFor(uid, rawId, remote.sid.value)
+                val pubs = remote.trackPublications.values
+
+                val micPubs = pubs.filter { it.kind == Track.Kind.AUDIO && it.source == Track.Source.MICROPHONE }
+                val shareAudioPubs = pubs
+                    .filter { it.kind == Track.Kind.AUDIO && it.source == Track.Source.SCREEN_SHARE_AUDIO }
+                    .sortedBy { it.sid }
+                val unknownAudioPubs = pubs.filter {
+                    it.kind == Track.Kind.AUDIO &&
+                        it.source != Track.Source.MICROPHONE &&
+                        it.source != Track.Source.SCREEN_SHARE_AUDIO
+                }
+                val screenVideoPubs = pubs
+                    .filter { it.kind == Track.Kind.VIDEO && it.source == Track.Source.SCREEN_SHARE }
+                    .sortedBy { it.sid }
+
+                val micMix = volumeStore.get(volumeKey, RemoteAudioTrackType.MICROPHONE)
+                val shareMix = volumeStore.get(volumeKey, RemoteAudioTrackType.SCREEN_SHARE_AUDIO)
+
+                micPubs.forEach { pub ->
+                    val audioTrack = pub.track as? RemoteAudioTrack ?: return@forEach
+                    if (pub.subscribed) {
+                        activeAudioSids.add(pub.sid)
+                        nextAudioTracks
+                            .getOrPut(volumeKey to RemoteAudioTrackType.MICROPHONE) { LinkedHashMap() }[pub.sid] = audioTrack
+                    }
+                }
+
+                shareAudioPubs.forEach { pub ->
+                    val audioTrack = pub.track as? RemoteAudioTrack ?: return@forEach
+                    if (pub.subscribed) {
+                        activeAudioSids.add(pub.sid)
+                        nextAudioTracks
+                            .getOrPut(volumeKey to RemoteAudioTrackType.SCREEN_SHARE_AUDIO) { LinkedHashMap() }[pub.sid] = audioTrack
+                    }
+                }
+
+                val remoteMuted = micPubs.isEmpty() || micPubs.all { it.muted }
                 add(
                     VoiceParticipant(
                         identity = rawId.ifBlank { label },
                         userId = uid,
+                        volumeKey = volumeKey,
                         name = label,
                         isLocal = false,
                         isMuted = remoteMuted,
                         isSpeaking = remote.isSpeaking && !remoteMuted,
+                        hasMicTrack = micPubs.isNotEmpty(),
+                        micVolumePercent = micMix.volumePercent,
+                        micMutedLocally = micMix.muted,
+                        hasUnsupportedAudioTrack = unknownAudioPubs.isNotEmpty(),
                     )
+                )
+
+                val ownerIdentity = rawId.ifBlank { label }
+                if (screenVideoPubs.isNotEmpty()) {
+                    screenVideoPubs.forEachIndexed { idx, videoPub ->
+                        val remoteVideoPub = videoPub as? RemoteTrackPublication
+                        val videoTrack = videoPub.track as? RemoteVideoTrack
+                        val failure = failedTrackReasons[videoPub.sid]
+                        val permissionDenied = remoteVideoPub != null && !remoteVideoPub.subscriptionAllowed
+                        val (videoState, videoMsg) = when {
+                            failure != null -> ScreenShareVideoState.UNSUPPORTED to "화면 공유를 재생할 수 없습니다 ($failure)"
+                            permissionDenied -> ScreenShareVideoState.UNSUPPORTED to "화면 공유 수신 권한이 없습니다"
+                            videoPub.muted -> ScreenShareVideoState.MUTED to "화면 공유가 일시 중지되었습니다"
+                            videoTrack == null || !videoPub.subscribed -> ScreenShareVideoState.CONNECTING to "화면 공유 영상 연결 중..."
+                            videoTrack.streamState == Track.StreamState.PAUSED -> ScreenShareVideoState.PAUSED to "화면 공유 영상이 일시 중지되었습니다"
+                            else -> ScreenShareVideoState.LIVE to null
+                        }
+                        if (videoTrack != null && videoPub.subscribed && !videoPub.muted && !permissionDenied && failure == null) {
+                            nextVideoTracks[videoPub.sid] = videoTrack
+                        }
+
+                        val pairedAudioPub = if (idx == 0) shareAudioPubs.firstOrNull() else shareAudioPubs.getOrNull(idx)
+                        val audioStatus = pairedAudioPub?.let { audioPub ->
+                            val remoteAudioPub = audioPub as? RemoteTrackPublication
+                            when {
+                                failedTrackReasons[audioPub.sid] != null -> "공유 오디오 구독 실패 (${failedTrackReasons[audioPub.sid]})"
+                                remoteAudioPub != null && !remoteAudioPub.subscriptionAllowed -> "공유 오디오 수신 권한이 없습니다"
+                                !audioPub.subscribed -> "공유 오디오 연결 중..."
+                                else -> null
+                            }
+                        }
+                        shareTiles.add(
+                            VoiceScreenShareTile(
+                                key = "video:${videoPub.sid}",
+                                participantIdentity = ownerIdentity,
+                                userId = uid,
+                                volumeKey = volumeKey,
+                                ownerName = label,
+                                videoTrackSid = videoPub.sid,
+                                audioTrackSid = pairedAudioPub?.sid,
+                                videoState = videoState,
+                                videoStatusMessage = videoMsg,
+                                hasAudioTrack = pairedAudioPub != null,
+                                audioSubscribed = pairedAudioPub?.subscribed == true && pairedAudioPub.track is RemoteAudioTrack,
+                                audioMutedByPublisher = pairedAudioPub?.muted == true,
+                                audioVolumePercent = shareMix.volumePercent,
+                                audioMutedLocally = shareMix.muted,
+                                audioStatusMessage = audioStatus,
+                            )
+                        )
+                    }
+                } else if (shareAudioPubs.isNotEmpty()) {
+                    shareAudioPubs.forEach { audioPub ->
+                        val remoteAudioPub = audioPub as? RemoteTrackPublication
+                        val audioStatus = when {
+                            failedTrackReasons[audioPub.sid] != null -> "공유 오디오 구독 실패 (${failedTrackReasons[audioPub.sid]})"
+                            remoteAudioPub != null && !remoteAudioPub.subscriptionAllowed -> "공유 오디오 수신 권한이 없습니다"
+                            !audioPub.subscribed -> "공유 오디오 연결 중..."
+                            else -> null
+                        }
+                        shareTiles.add(
+                            VoiceScreenShareTile(
+                                key = "audio:${audioPub.sid}",
+                                participantIdentity = ownerIdentity,
+                                userId = uid,
+                                volumeKey = volumeKey,
+                                ownerName = label,
+                                videoTrackSid = null,
+                                audioTrackSid = audioPub.sid,
+                                videoState = ScreenShareVideoState.UNSUPPORTED,
+                                videoStatusMessage = "영상 없이 화면 공유 오디오만 수신 중입니다",
+                                hasAudioTrack = true,
+                                audioSubscribed = audioPub.subscribed && audioPub.track is RemoteAudioTrack,
+                                audioMutedByPublisher = audioPub.muted,
+                                audioVolumePercent = shareMix.volumePercent,
+                                audioMutedLocally = shareMix.muted,
+                                audioStatusMessage = audioStatus,
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        remoteScreenVideoTracks.clear()
+        remoteScreenVideoTracks.putAll(nextVideoTracks)
+        reconcileAttachedRenderers(nextVideoTracks)
+
+        remoteAudioTracksByKey.clear()
+        remoteAudioTracksByKey.putAll(nextAudioTracks)
+        appliedGainsByTrackSid.keys.retainAll(activeAudioSids)
+        applyStoredAudioVolumes()
+
+        val names = tiles.map { if (it.isLocal) "${it.name} (나)" else it.name }
+        VoiceStateStore.update {
+            it.copy(
+                sessionId = activeSessionId,
+                participants = names,
+                participantTiles = tiles,
+                screenShareTiles = shareTiles,
+            )
+        }
+    }
+
+    private fun applyStoredAudioVolumes() {
+        remoteAudioTracksByKey.forEach { (keyPair, tracksBySid) ->
+            val gain = volumeStore.get(keyPair.first, keyPair.second).effectiveGain()
+            tracksBySid.forEach { (sid, track) ->
+                applyTrackGain(sid, track, gain)
+            }
+        }
+    }
+
+    private fun applyTrackGain(trackSid: String, track: RemoteAudioTrack, gain: Double) {
+        if (appliedGainsByTrackSid[trackSid] == gain) return
+        if (runCatching { track.setVolume(gain) }.isSuccess) {
+            appliedGainsByTrackSid[trackSid] = gain
+        }
+    }
+
+    private fun updateRemoteAudioMixInternal(
+        volumeKey: String,
+        trackType: RemoteAudioTrackType,
+        volumePercent: Int,
+        muted: Boolean,
+    ) {
+        val saved = volumeStore.set(volumeKey, trackType, RemoteAudioMix(volumePercent, muted))
+        val gain = saved.effectiveGain()
+        remoteAudioTracksByKey[volumeKey to trackType]?.forEach { (sid, track) ->
+            applyTrackGain(sid, track, gain)
+        }
+        VoiceStateStore.update { current ->
+            when (trackType) {
+                RemoteAudioTrackType.MICROPHONE -> current.copy(
+                    participantTiles = current.participantTiles.map { p ->
+                        if (!p.isLocal && p.volumeKey == volumeKey) {
+                            p.copy(micVolumePercent = saved.volumePercent, micMutedLocally = saved.muted)
+                        } else {
+                            p
+                        }
+                    }
+                )
+
+                RemoteAudioTrackType.SCREEN_SHARE_AUDIO -> current.copy(
+                    screenShareTiles = current.screenShareTiles.map { tile ->
+                        if (tile.volumeKey == volumeKey) {
+                            tile.copy(audioVolumePercent = saved.volumePercent, audioMutedLocally = saved.muted)
+                        } else {
+                            tile
+                        }
+                    }
                 )
             }
         }
-        val names = tiles.map { if (it.isLocal) "${it.name} (나)" else it.name }
-        VoiceStateStore.update { it.copy(participants = names, participantTiles = tiles) }
+    }
+
+    private fun attachRendererInternal(sessionId: Long, trackSid: String, renderer: TextureViewRenderer): Boolean {
+        val lkRoom = room ?: return false
+        if (activeSessionId == 0L || activeSessionId != sessionId) return false
+        val track = remoteScreenVideoTracks[trackSid] ?: return false
+        val existing = attachedRenderers[renderer]
+        if (existing != null &&
+            existing.initialized &&
+            existing.sessionId == sessionId &&
+            existing.trackSid == trackSid &&
+            existing.track === track
+        ) {
+            return true
+        }
+        if (existing?.track != null) {
+            runCatching { existing.track.removeRenderer(renderer) }
+            runCatching { renderer.clearImage() }
+        }
+        var isInitialized = existing?.initialized == true
+        if (isInitialized && existing?.sessionId != sessionId) {
+            runCatching { renderer.release() }
+            isInitialized = false
+        }
+        if (!isInitialized) {
+            if (runCatching { lkRoom.initVideoRenderer(renderer) }.isFailure) {
+                attachedRenderers.remove(renderer)
+                return false
+            }
+            isInitialized = true
+        }
+        if (runCatching { track.addRenderer(renderer) }.isFailure) {
+            runCatching { renderer.clearImage() }
+            runCatching { renderer.release() }
+            attachedRenderers.remove(renderer)
+            return false
+        }
+        attachedRenderers[renderer] = BoundRenderer(
+            sessionId = sessionId,
+            trackSid = trackSid,
+            track = track,
+            initialized = isInitialized,
+        )
+        return true
+    }
+
+    private fun detachRendererInternal(renderer: TextureViewRenderer, releaseRenderer: Boolean) {
+        val bound = attachedRenderers[renderer] ?: return
+        if (bound.track != null) {
+            runCatching { bound.track.removeRenderer(renderer) }
+            runCatching { renderer.clearImage() }
+        }
+        if (releaseRenderer) {
+            attachedRenderers.remove(renderer)
+            if (bound.initialized) {
+                runCatching { renderer.release() }
+            }
+        } else {
+            attachedRenderers[renderer] = bound.copy(trackSid = null, track = null)
+        }
+    }
+
+    private fun detachRenderersForTrack(trackSid: String, track: RemoteVideoTrack?) {
+        attachedRenderers.entries.toList().forEach { (renderer, bound) ->
+            if (bound.trackSid == trackSid || (track != null && bound.track === track)) {
+                val targetTrack = bound.track ?: track
+                if (targetTrack != null) {
+                    runCatching { targetTrack.removeRenderer(renderer) }
+                }
+                runCatching { renderer.clearImage() }
+                attachedRenderers[renderer] = bound.copy(track = null)
+            }
+        }
+    }
+
+    private fun reconcileAttachedRenderers(nextVideoTracks: Map<String, RemoteVideoTrack>) {
+        attachedRenderers.entries.toList().forEach { (renderer, bound) ->
+            if (bound.sessionId != activeSessionId) {
+                if (bound.track != null) {
+                    runCatching { bound.track.removeRenderer(renderer) }
+                    runCatching { renderer.clearImage() }
+                }
+                if (bound.initialized) {
+                    runCatching { renderer.release() }
+                }
+                attachedRenderers.remove(renderer)
+                return@forEach
+            }
+            val sid = bound.trackSid ?: return@forEach
+            val currentTrack = nextVideoTracks[sid]
+            if (currentTrack == null) {
+                if (bound.track != null) {
+                    runCatching { bound.track.removeRenderer(renderer) }
+                    runCatching { renderer.clearImage() }
+                    attachedRenderers[renderer] = bound.copy(track = null)
+                }
+            } else if (bound.track !== currentTrack) {
+                if (bound.track != null) {
+                    runCatching { bound.track.removeRenderer(renderer) }
+                    runCatching { renderer.clearImage() }
+                }
+                val attached = runCatching { currentTrack.addRenderer(renderer) }.isSuccess
+                attachedRenderers[renderer] = bound.copy(track = if (attached) currentTrack else null)
+            }
+        }
+    }
+
+    private fun releaseAllRenderers() {
+        attachedRenderers.entries.toList().forEach { (renderer, bound) ->
+            if (bound.track != null) {
+                runCatching { bound.track.removeRenderer(renderer) }
+                runCatching { renderer.clearImage() }
+            }
+            if (bound.initialized) {
+                runCatching { renderer.release() }
+            }
+        }
+        attachedRenderers.clear()
+    }
+
+    private fun formatSubscriptionError(exception: Exception): String {
+        val msg = exception.message?.trim().orEmpty()
+        return when {
+            msg.contains("codec", ignoreCase = true) -> "지원하지 않는 코덱"
+            msg.isNotEmpty() -> msg.take(48)
+            else -> "구독 실패"
+        }
     }
 
     private fun parseIdentity(rawIdentity: String, explicitName: String?, fallback: String): Pair<String?, String> {
@@ -321,7 +709,7 @@ class VoiceSessionService : Service() {
         }.onSuccess {
             muted = nextMuted
             VoiceStateStore.update { it.copy(muted = nextMuted) }
-            refreshParticipants(currentRoom)
+            refreshRoomState(currentRoom)
             updateNotification(activeChannelName.orEmpty(), if (nextMuted) "연결됨 · 음소거" else "연결됨 · 마이크 켜짐")
         }
     }
@@ -331,6 +719,13 @@ class VoiceSessionService : Service() {
         pingJob = null
         roomEventsJob?.cancel()
         roomEventsJob = null
+
+        releaseAllRenderers()
+        remoteScreenVideoTracks.clear()
+        remoteAudioTracksByKey.clear()
+        appliedGainsByTrackSid.clear()
+        failedTrackReasons.clear()
+        activeSessionId = 0L
 
         val prevChannelId = activeChannelId
         val ws = webSocket
@@ -421,6 +816,9 @@ class VoiceSessionService : Service() {
         private const val CHANNEL_ID = "backspace_voice_channel"
         private const val NOTIFICATION_ID = 1001
 
+        private var sessionCounter: Long = 0L
+        private var activeInstance: VoiceSessionService? = null
+
         const val ACTION_JOIN = "com.backspace.mobile.action.JOIN"
         const val ACTION_LEAVE = "com.backspace.mobile.action.LEAVE"
         const val ACTION_TOGGLE_MUTE = "com.backspace.mobile.action.TOGGLE_MUTE"
@@ -447,6 +845,39 @@ class VoiceSessionService : Service() {
 
         fun leave(context: Context) {
             context.startService(Intent(context, VoiceSessionService::class.java).setAction(ACTION_LEAVE))
+        }
+
+        fun attachScreenShareRenderer(
+            sessionId: Long,
+            trackSid: String,
+            renderer: TextureViewRenderer,
+        ): Boolean {
+            if (Looper.myLooper() != Looper.getMainLooper()) return false
+            return activeInstance?.attachRendererInternal(sessionId, trackSid, renderer) == true
+        }
+
+        fun detachScreenShareRenderer(
+            renderer: TextureViewRenderer,
+            releaseRenderer: Boolean = true,
+        ) {
+            if (Looper.myLooper() != Looper.getMainLooper()) return
+            activeInstance?.detachRendererInternal(renderer, releaseRenderer)
+        }
+
+        fun setRemoteAudioMix(
+            context: Context,
+            volumeKey: String,
+            trackType: RemoteAudioTrackType,
+            volumePercent: Int,
+            muted: Boolean,
+        ) {
+            val service = activeInstance
+            if (service != null && Looper.myLooper() == Looper.getMainLooper()) {
+                service.updateRemoteAudioMixInternal(volumeKey, trackType, volumePercent, muted)
+            } else {
+                VoiceVolumeStore(context.applicationContext)
+                    .set(volumeKey, trackType, RemoteAudioMix(volumePercent, muted))
+            }
         }
     }
 }
