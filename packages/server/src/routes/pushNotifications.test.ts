@@ -245,7 +245,7 @@ describe('1-on-1 DM and group DM push notifications', () => {
       recipientUserId: 'bob',
       data: { type: 'message', conversationType: 'dm', conversationId: DM_ONE },
     });
-    expect(JSON.stringify(sentPushes[0].data)).not.toContain('super-secret-dm-body');
+    expect(JSON.stringify(sentPushes[0]?.data)).not.toContain('super-secret-dm-body');
 
     // Editing a DM message must not trigger a push
     sentPushes = [];
@@ -322,8 +322,8 @@ describe('1-on-1 DM and group DM push notifications', () => {
     await flushAsync();
 
     expect(sentPushes.map(p => p.recipientUserId)).toEqual(['carol']);
-    expect(sentPushes[0].data.conversationType).toBe('group_dm');
-    expect(JSON.stringify(sentPushes[0].data)).not.toContain('group secret');
+    expect(sentPushes[0]?.data.conversationType).toBe('group_dm');
+    expect(JSON.stringify(sentPushes[0]?.data)).not.toContain('group secret');
   });
 });
 
@@ -357,12 +357,12 @@ describe('space text and voice chat channel push notifications', () => {
 
     // Only bob receives push (alice=sender, carol=muted, dnd_user=DND, outsider/admin_outsider=not space members)
     expect(sentPushes.map(p => p.recipientUserId)).toEqual(['bob']);
-    expect(sentPushes[0].data).toMatchObject({
+    expect(sentPushes[0]?.data).toMatchObject({
       conversationType: 'channel',
       conversationId: TEXT_CHAN,
       spaceId: SPACE_ID,
     });
-    expect(JSON.stringify(sentPushes[0].data)).not.toContain('confidential channel body');
+    expect(JSON.stringify(sentPushes[0]?.data)).not.toContain('confidential channel body');
 
     // Editing channel message triggers zero pushes
     sentPushes = [];
@@ -443,11 +443,11 @@ describe('space text and voice chat channel push notifications', () => {
     await flushAsync();
 
     expect(sentPushes.map(p => p.recipientUserId)).toEqual(['carol']);
-    expect(sentPushes[0].data).toMatchObject({
+    expect(sentPushes[0]?.data).toMatchObject({
       conversationType: 'voice_channel',
       conversationId: VOICE_CHAN,
       spaceId: SPACE_ID,
     });
-    expect(JSON.stringify(sentPushes[0].data)).not.toContain('voice chat link');
+    expect(JSON.stringify(sentPushes[0]?.data)).not.toContain('voice chat link');
   });
 });
