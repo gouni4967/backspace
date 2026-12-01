@@ -8,6 +8,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
+import android.text.method.PasswordTransformationMethod
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -99,6 +100,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onRestoreInstanceState(savedInstanceState: Bundle) {
+        super.onRestoreInstanceState(savedInstanceState)
+        if (::passwordInput.isInitialized) applyPasswordMask(passwordInput)
+    }
+
     private fun buildUi(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -151,12 +157,11 @@ class MainActivity : AppCompatActivity() {
         }
         passwordInput = EditText(this).apply {
             hint = "비밀번호"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setTextColor(COLOR_TEXT)
             setHintTextColor(COLOR_MUTED)
             background = roundedBg(COLOR_SURFACE, 10)
             setPadding(dp(12), dp(12), dp(12), dp(12))
-            isSingleLine = true
+            applyPasswordMask(this)
         }
         loginButton = styledButton("로그인", COLOR_ACCENT) {
             performLogin()
@@ -307,7 +312,32 @@ class MainActivity : AppCompatActivity() {
     private fun addHomeFriend() {
         val current = session ?: return
         lateinit var dialog: AddFriendDialog
-        dialog = AddFriendDialog(this) { username ->
+        var pendingReqId = 0; var pending = emptyList<IncomingFriendRequest>(); val busyIds = mutableSetOf<String>()
+        fun loadPending() {
+            val reqId = ++pendingReqId
+            dialog.setPendingRequests(pending, loading = true, busyIds = busyIds)
+            lifecycleScope.launch {
+                val res = runCatching { BackspaceApi.getIncomingFriendRequests(current.token) }
+                if (!dialog.isShowing || session?.token != current.token || reqId != pendingReqId) return@launch
+                res.onSuccess { pending = it; dialog.setPendingRequests(it, loading = false, busyIds = busyIds) }
+                    .onFailure { dialog.setPendingRequests(pending, loading = false, error = it.message ?: "받은 친구 요청을 불러오지 못했습니다", busyIds = busyIds) }
+            }
+        }
+        fun respondPending(req: IncomingFriendRequest, accept: Boolean) {
+            if (!busyIds.add(req.id)) return
+            dialog.setPendingRequests(pending, loading = false, busyIds = busyIds)
+            lifecycleScope.launch {
+                val res = runCatching { BackspaceApi.respondToFriendRequest(current.token, req.id, accept) }
+                busyIds.remove(req.id)
+                if (res.isSuccess && accept && session?.token == current.token) loadFriends()
+                if (!dialog.isShowing || session?.token != current.token) return@launch
+                res.onSuccess {
+                    android.widget.Toast.makeText(this@MainActivity, if (accept) "친구 요청을 수락했습니다" else "친구 요청을 거절했습니다", android.widget.Toast.LENGTH_SHORT).show()
+                    loadPending()
+                }.onFailure { dialog.setPendingRequests(pending, loading = false, error = it.message ?: "친구 요청을 처리하지 못했습니다", busyIds = busyIds) }
+            }
+        }
+        dialog = AddFriendDialog(this, { r, a -> respondPending(r, a) }, { loadPending() }) { username ->
             dialog.setSending(true)
             lifecycleScope.launch {
                 val result = runCatching { BackspaceApi.sendHomeFriendRequest(current.token, username) }
@@ -322,6 +352,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         dialog.show()
+        loadPending()
     }
 
     private fun buildMainView(): LinearLayout {
@@ -543,6 +574,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderAuthMode() {
         val current = session
         if (current == null) {
+            applyPasswordMask(passwordInput)
             loginContainer.visibility = View.VISIBLE
             mainContainer.visibility = View.GONE
         } else {
@@ -550,6 +582,15 @@ class MainActivity : AppCompatActivity() {
             mainContainer.visibility = View.VISIBLE
             userTitleText.text = current.displayName
         }
+    }
+
+    private fun applyPasswordMask(input: EditText) {
+        val sel = input.selectionEnd.coerceIn(0, input.text?.length ?: 0)
+        input.maxLines = 1
+        input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        input.transformationMethod = PasswordTransformationMethod.getInstance()
+        input.typeface = Typeface.DEFAULT
+        input.setSelection(sel)
     }
 
     private fun performLogin() {

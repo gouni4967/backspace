@@ -152,16 +152,21 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                 .onFailure { if (req == sendReq && ch?.id == c.id && token == auth) { sending = false; syncChrome(c); setStatus(it.message ?: "메시지 전송에 실패했습니다") } }
         }
     }
-    private data class ChatInvite(val name: String, val code: String?, val origin: String?)
+    private data class ChatInvite(val name: String, val code: String?, val origin: String?, val memberCount: Int?, val instance: String?)
 
     private fun parseInvite(content: String?): ChatInvite? {
         if (content?.trimStart()?.startsWith("{") != true) return null
         val payload = runCatching { org.json.JSONObject(content) }.getOrNull() ?: return null
         if (payload.optString("event") != "space_invite") return null
+        val snap = payload.optJSONObject("snapshot")
+        val origin = (payload.opt("spaceInstanceOrigin") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        val count = (snap?.opt("memberCount") as? Number)?.let { n -> n.toInt().takeIf { n.toDouble() == it.toDouble() && it >= 0 } }
+        val instance = (snap?.opt("instanceName") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: origin?.let { runCatching { android.net.Uri.parse(it).host }.getOrNull() }?.takeIf { it.isNotBlank() }
         return ChatInvite(
-            name = payload.optJSONObject("snapshot")?.optString("spaceName").orEmpty().trim(),
+            name = snap?.optString("spaceName").orEmpty().trim(),
             code = (payload.opt("inviteCode") as? String)?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,128}")) },
-            origin = payload.opt("spaceInstanceOrigin") as? String,
+            origin = origin, memberCount = count, instance = instance,
         )
     }
 
@@ -276,20 +281,56 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         return column
     }
 
+    private fun buildInviteCard(message: MessageItem, invite: ChatInvite): View {
+        val sender = message.authorName.trim().ifEmpty { "알 수 없음" }; val spaceName = invite.name.ifBlank { "스페이스 초대" }
+        val initials = spaceName.trim().take(2).uppercase(Locale.ROOT).ifEmpty { "S" }
+        val meta = listOfNotNull(invite.memberCount?.let { "멤버 ${it}명" }, invite.instance).joinToString(" · ")
+        val r = act.dp(15).toFloat(); val stroke = act.dp(1).coerceAtLeast(1)
+        val header = act.label("${sender} 님의 스페이스 초대", 11.5f, 0xFFC4B5FD.toInt(), true).apply {
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(act.dp(12), act.dp(7), act.dp(12), act.dp(7))
+            background = GradientDrawable().apply { setColor(0xFF262338.toInt()); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f) }
+        }
+        val badge = act.label(initials, 15f, 0xFFF5F5FA.toInt(), true).apply {
+            gravity = Gravity.CENTER; background = act.box(0xFF302951.toInt(), 12, 0xFF4A3F7A.toInt()); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val info = LinearLayout(act).apply {
+            orientation = VERTICAL
+            addView(act.label(spaceName, 15.5f, 0xFFF5F5FA.toInt(), true).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
+            if (meta.isNotEmpty()) addView(act.label(meta, 12f, 0xFFA0A0B8.toInt()).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LayoutParams(-1, -2).apply { topMargin = act.dp(3) })
+        }
+        val action: View = if (invite.code != null) act.label("참가", 13.5f, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER; minHeight = act.dp(40); minWidth = act.dp(64); setPadding(act.dp(14), act.dp(8), act.dp(14), act.dp(8))
+            background = RippleDrawable(android.content.res.ColorStateList.valueOf(0x38FFFFFF), act.box(0xFF7C6CF6.toInt(), 10, 0xFF9385FA.toInt()), act.box(Color.WHITE, 10))
+            isClickable = true; isFocusable = true; contentDescription = "$spaceName 참가"; setOnClickListener { openSpaceInvite(invite) }
+        } else act.label("참가 불가", 12f, 0xFF8E8EA4.toInt(), true).apply {
+            gravity = Gravity.CENTER; setPadding(act.dp(10), act.dp(7), act.dp(10), act.dp(7)); background = act.box(0xFF282836.toInt(), 10, 0xFF38384A.toInt())
+        }
+        val body = LinearLayout(act).apply {
+            orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(act.dp(12), act.dp(12), act.dp(12), act.dp(12))
+            addView(badge, LayoutParams(act.dp(44), act.dp(44))); addView(info, LayoutParams(0, -2, 1f).apply { marginStart = act.dp(12); marginEnd = act.dp(10) }); addView(action, LayoutParams(-2, -2))
+        }
+        return LinearLayout(act).apply {
+            orientation = VERTICAL; background = act.box(0xFF20202C.toInt(), 16, 0xFF3A3552.toInt()); setPadding(stroke, stroke, stroke, stroke)
+            addView(header, LayoutParams(-1, -2)); addView(View(act).apply { setBackgroundColor(0xFF34304A.toInt()) }, LayoutParams(-1, stroke)); addView(body, LayoutParams(-1, -2))
+        }
+    }
+
     private fun appendMessage(group: LinearLayout, message: MessageItem) {
         val invite = if (message.type == "system") parseInvite(message.content) else null
+        if (invite != null) {
+            group.addView(buildInviteCard(message, invite), LayoutParams(-1, -2).apply { topMargin = act.dp(6); bottomMargin = act.dp(4) })
+            return
+        }
         val text = when {
-            invite != null -> invite.name.ifBlank { "스페이스 초대" }
             !message.content.isNullOrBlank() -> message.content
             message.attachments.isEmpty() -> "(내용 없음)"
             else -> ""
         }
         if (text.isNotEmpty()) group.addView(act.label(text, 17f, C_TEXT).apply {
             setPadding(0, act.dp(3), 0, act.dp(3))
-            if (invite == null) configureMessageLinks(this)
+            configureMessageLinks(this)
         })
         if (message.edited) group.addView(act.label("수정됨", 11f, C_MUTED))
-        if (invite?.code != null) group.addView(act.actionBtn("초대 열기", C_SURF) { openSpaceInvite(invite) })
         message.attachments.forEach { file ->
             group.addView(act.actionBtn("다운로드 · ${file.originalName}", C_SURF) {
                 enqueueChatAttachment(act, BuildConfig.BASE_URL, file.filename, file.originalName)

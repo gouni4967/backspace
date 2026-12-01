@@ -197,6 +197,24 @@ object BackspaceApi {
         executeForBody(request)
     }
 
+    suspend fun getIncomingFriendRequests(token: String): List<com.backspace.mobile.IncomingFriendRequest> = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(apiUrl("social", "requests").build()).header("Authorization", "Bearer $token").get().build()
+        val items = parseJsonArray(executeForBody(request), "requests")
+        (0 until items.length()).mapNotNull { i ->
+            val o = items.optJSONObject(i) ?: return@mapNotNull null; val id = o.optStr("id") ?: return@mapNotNull null
+            if (!(o.optStr("status") ?: "pending").equals("pending", ignoreCase = true)) return@mapNotNull null
+            val fromId = o.optStr("fromId") ?: return@mapNotNull null; val u = o.optJSONObject("user") ?: return@mapNotNull null
+            if (u.optStr("id") != fromId) return@mapNotNull null; val username = u.optStr("username") ?: return@mapNotNull null
+            com.backspace.mobile.IncomingFriendRequest(id, u.optStr("displayName") ?: username, username)
+        }
+    }
+
+    suspend fun respondToFriendRequest(token: String, requestId: String, accept: Boolean): Unit = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("status", if (accept) "accepted" else "declined").toString().toRequestBody(jsonMediaType)
+        val request = Request.Builder().url(apiUrl("social", "requests", requestId).build()).header("Authorization", "Bearer $token").patch(body).build()
+        executeForBody(request)
+    }
+
     suspend fun createSpaceInvite(token: String, spaceId: String): String = withContext(Dispatchers.IO) {
         val url = apiUrl("spaces", spaceId, "invite").build()
         val request = Request.Builder().url(url).header("Authorization", "Bearer $token")

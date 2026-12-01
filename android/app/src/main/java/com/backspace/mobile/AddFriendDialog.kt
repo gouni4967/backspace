@@ -12,13 +12,25 @@ import android.view.*
 import android.view.inputmethod.EditorInfo
 import android.widget.*
 
-internal class AddFriendDialog(context: Context, private val onSend: (String) -> Unit) {
+internal data class IncomingFriendRequest(val id: String, val displayName: String, val username: String)
+
+internal class AddFriendDialog(
+    private val context: Context,
+    private val onRespond: (IncomingFriendRequest, Boolean) -> Unit,
+    private val onRefreshPending: () -> Unit,
+    private val onSend: (String) -> Unit,
+) {
     private val density = context.resources.displayMetrics.density
     private val inputBg = box(0xFF121219.toInt(), 12f, 0xFF2E2E3E.toInt(), 1.5f)
     private val input = EditText(context)
     private val errorView = TextView(context)
     private val cancelBtn = TextView(context)
     private val sendBtn = TextView(context)
+    private val pendingTitle = label(context, "받은 친구 요청", 0xFFC4B5FD.toInt(), 13.5f, true)
+    private val refreshPendingBtn = label(context, "새로고침", 0xFFC4B5FD.toInt(), 12f, true)
+    private val pendingErrorView = TextView(context)
+    private val pendingStatusView = label(context, "받은 요청을 불러오는 중...", 0xFF9494AC.toInt(), 12.5f, false)
+    private val pendingList = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val dialog = Dialog(context)
     private var sending = false
     private var hasError = false
@@ -67,23 +79,40 @@ internal class AddFriendDialog(context: Context, private val onSend: (String) ->
             addView(input, lp(8))
             addView(errorView, lp(10))
             addView(actions, lp(18))
+            refreshPendingBtn.apply {
+                gravity = Gravity.CENTER; minHeight = dp(32); setPadding(dp(10), dp(5), dp(10), dp(5)); isClickable = true; isFocusable = true
+                background = RippleDrawable(ColorStateList.valueOf(0x2EC4B5FD), box(0xFF232135.toInt(), 999f, 0xFF3A3558.toInt(), 1f), null)
+                setOnClickListener { onRefreshPending() }
+            }
+            pendingErrorView.apply {
+                visibility = View.GONE; background = box(0xFF2B1A22.toInt(), 10f, 0xFF66303E.toInt(), 1f)
+                setTextColor(0xFFFF7A88.toInt()); setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f); setPadding(dp(12), dp(9), dp(12), dp(9))
+            }
+            pendingStatusView.apply { gravity = Gravity.CENTER; background = box(0xFF14141D.toInt(), 12f, 0xFF262636.toInt(), 1f); setPadding(dp(12), dp(12), dp(12), dp(12)) }
+            addView(View(context).apply { setBackgroundColor(0xFF2C2C3D.toInt()) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1)).apply { topMargin = dp(18) })
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                addView(pendingTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) }); addView(refreshPendingBtn)
+            }, lp(14))
+            addView(pendingErrorView, lp(8)); addView(pendingStatusView, lp(10)); addView(pendingList, lp(10))
         }
         val cardW = minOf(context.resources.displayMetrics.widthPixels - dp(40), dp(400)).coerceAtLeast(dp(240))
+        val scroll = ScrollView(context).apply { overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS; addView(card, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)) }
         val root = FrameLayout(context).apply {
             setPadding(dp(20), dp(20), dp(20), dp(20))
             setOnClickListener { if (!sending) dismiss() }
-            addView(card, FrameLayout.LayoutParams(cardW, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+            addView(scroll, FrameLayout.LayoutParams(cardW, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         }
         dialog.setContentView(root)
         dialog.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT)); setGravity(Gravity.CENTER)
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN)
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND); setDimAmount(0.68f)
         }
     }
 
-    fun show() { if (!dialog.isShowing) dialog.show(); input.requestFocus() }
+    fun show() { if (!dialog.isShowing) dialog.show() }
     fun dismiss() { if (dialog.isShowing) dialog.dismiss() }
 
     fun showError(message: String) {
@@ -100,6 +129,48 @@ internal class AddFriendDialog(context: Context, private val onSend: (String) ->
         cancelBtn.alpha = if (sending) 0.5f else 1f; sendBtn.alpha = if (sending) 0.65f else 1f
         sendBtn.text = if (sending) "전송 중..." else "요청 보내기"
     }
+
+    fun setPendingRequests(requests: List<IncomingFriendRequest>, loading: Boolean, error: String? = null, busyIds: Set<String> = emptySet()) {
+        pendingTitle.text = if (requests.isNotEmpty()) "받은 친구 요청 · ${requests.size}" else "받은 친구 요청"
+        refreshPendingBtn.isEnabled = !loading; refreshPendingBtn.alpha = if (loading) 0.5f else 1f
+        val err = error?.trim().orEmpty()
+        pendingErrorView.text = err; pendingErrorView.visibility = if (err.isNotEmpty()) View.VISIBLE else View.GONE
+        pendingList.removeAllViews()
+        if (requests.isNotEmpty()) {
+            pendingStatusView.visibility = View.GONE; pendingList.visibility = View.VISIBLE
+            requests.forEachIndexed { idx, req -> pendingList.addView(buildPendingRow(req, req.id in busyIds), lp(if (idx == 0) 0 else 8)) }
+        } else {
+            pendingList.visibility = View.GONE
+            pendingStatusView.text = if (loading) "받은 요청을 불러오는 중..." else "받은 친구 요청이 없어요."
+            pendingStatusView.visibility = View.VISIBLE
+        }
+    }
+
+    private fun buildPendingRow(req: IncomingFriendRequest, busy: Boolean): View {
+        val initials = req.displayName.trim().ifEmpty { req.username }.take(2).uppercase(java.util.Locale.ROOT).ifEmpty { "?" }
+        val badge = label(context, initials, 0xFFF5F5FA.toInt(), 12.5f, true).apply { gravity = Gravity.CENTER; background = box(0xFF302951.toInt(), 10f, 0xFF4A3F7A.toInt(), 1f) }
+        val info = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(label(context, req.displayName, 0xFFF5F5FA.toInt(), 14f, true).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END })
+            addView(label(context, "@${req.username}", 0xFF9494AC.toInt(), 12f, false).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, lp(1))
+        }
+        val rowActions = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(compactBtn("거절", 0xFFD4D4E4.toInt(), 0xFF242432.toInt(), 0xFF353548.toInt(), !busy) { onRespond(req, false) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+            addView(compactBtn(if (busy) "처리 중..." else "수락", Color.WHITE, 0xFF7C6CF6.toInt(), 0xFF9385FA.toInt(), !busy) { onRespond(req, true) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f))
+        }
+        return LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL; background = box(0xFF14141D.toInt(), 12f, 0xFF2C2C3E.toInt(), 1f); setPadding(dp(12), dp(10), dp(12), dp(10))
+            addView(LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; addView(badge, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(10) }); addView(info, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)) })
+            addView(rowActions, lp(10))
+        }
+    }
+
+    private fun compactBtn(text: String, fg: Int, bg: Int, stroke: Int, enabled: Boolean, click: () -> Unit) =
+        setupBtn(TextView(context), text, fg, bg, stroke) { if (enabled) click() }.apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f); minHeight = dp(38); setPadding(dp(10), dp(8), dp(10), dp(8))
+            isEnabled = enabled; isClickable = enabled; isFocusable = enabled; alpha = if (enabled) 1f else 0.55f
+        }
 
     private fun submit() {
         if (sending) return
