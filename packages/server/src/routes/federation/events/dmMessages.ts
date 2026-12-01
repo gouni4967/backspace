@@ -12,6 +12,7 @@ import { rewriteRelayedMentions } from '../../../utils/federationMentions.js';
 import { sanitizeUser } from '../../../utils/sanitize.js';
 import { generateSnowflake } from '../../../utils/snowflake.js';
 import { connectionManager } from '../../../ws/handler.js';
+import { notifyDmMessagePush } from '../../../utils/pushNotifications.js';
 import { getDmMessageWithUser } from '../../dm.js';
 import { and, eq, isNull, or } from 'drizzle-orm';
 import type { FederationMessageTarget, FederationRelayEvent } from '@backspace/shared';
@@ -308,6 +309,7 @@ export async function processCreateEvent(
         message: fullMessage,
       });
     }
+    void notifyDmMessagePush({ dmChannelId: localDmChannelId, message: fullMessage }).catch(() => {});
   }
 
   // Belt-and-suspenders: clear typing indicator for the author on inbound relay.
