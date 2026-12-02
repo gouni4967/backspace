@@ -228,6 +228,8 @@ class MainActivity : AppCompatActivity() {
     private var friendsError: String? = null
     private var dmEntries = emptyList<DmUnreadEntry>()
     private lateinit var homeUnreadDot: View
+    private lateinit var homeIndicator: View
+    private lateinit var spacesHeader: android.widget.ImageView
     private lateinit var dmChat: TextChatPane
     private lateinit var settingsPane: UserSettingsPane
     private var dmRetry: kotlinx.coroutines.Job? = null
@@ -621,8 +623,21 @@ class MainActivity : AppCompatActivity() {
         voiceCard.addView(voiceButtons)
 
         val body = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        homeIndicator = View(this@MainActivity).apply {
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         val homeTile = android.widget.FrameLayout(this).apply {
-            addView(spacesHeader, android.widget.FrameLayout.LayoutParams(dp(46), dp(46), Gravity.CENTER))
+            addView(
+                homeIndicator,
+                android.widget.FrameLayout.LayoutParams(dp(4), dp(26), Gravity.START or Gravity.CENTER_VERTICAL),
+            )
+            addView(
+                spacesHeader,
+                android.widget.FrameLayout.LayoutParams(MATCH, dp(46), Gravity.CENTER_VERTICAL).apply {
+                    marginStart = dp(6)
+                    marginEnd = dp(1)
+                },
+            )
             homeUnreadDot = View(this@MainActivity).apply {
                 visibility = View.GONE
                 background = roundedBg(COLOR_ACCENT, 8)
@@ -633,42 +648,19 @@ class MainActivity : AppCompatActivity() {
             background = roundedBg(COLOR_RAIL_DIVIDER, 1)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        val addSpaceBtn = TextView(this).apply {
-            text = "+"
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 24f)
-            setTextColor(Color.parseColor("#C4B5FD"))
-            background = android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(Color.parseColor("#33C4B5FD")),
-                roundedBg(COLOR_SURFACE, 15).apply { setStroke(dp(1), Color.parseColor("#343440")) },
-                roundedBg(Color.WHITE, 15),
-            )
-            isClickable = true
-            isFocusable = true
-            contentDescription = "스페이스 추가"
-            accessibilityDelegate = object : View.AccessibilityDelegate() {
-                override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
-                    super.onInitializeAccessibilityNodeInfo(host, info)
-                    info.className = Button::class.java.name
-                }
-            }
-            setOnClickListener { openSpaceActionDialog() }
-        }
         val rail = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBg(COLOR_BG, 16)
             setPadding(dp(6), dp(12), dp(6), dp(66))
-            spacesScroll.setPadding(0, 0, 0, dp(8))
+            spacesScroll.setPadding(0, 0, 0, dp(12))
             spacesScroll.clipToPadding = false
-            addView(homeTile, LinearLayout.LayoutParams(MATCH, dp(46)))
+            addView(homeTile, LinearLayout.LayoutParams(MATCH, dp(48)))
             addView(homeDivider, LinearLayout.LayoutParams(dp(28), dp(1).coerceAtLeast(1)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(8); bottomMargin = dp(10) })
             addView(spacesScroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
-            addView(addSpaceBtn, LinearLayout.LayoutParams(dp(46), dp(46)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(8) })
         }
         val channelPane = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg(COLOR_CARD, 22)
+            background = roundedBg(COLOR_CARD, 22).apply { setStroke(dp(1).coerceAtLeast(1), COLOR_PANE_BORDER) }
             setPadding(dp(14), dp(14), dp(14), dp(6))
             addView(spaceTitle, LinearLayout.LayoutParams(MATCH, WRAP))
             addView(statusBannerText, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) })
@@ -692,6 +684,7 @@ class MainActivity : AppCompatActivity() {
         friendHome = FriendHomePane(this, ::addHomeFriend, ::loadFriends, ::openFriendDm, ::openGroupDm)
         pane.addView(channelNavigation, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         pane.addView(friendHome, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+        renderSpaces()
         dmChat = TextChatPane(this, friendHome, ::loadSpaces, ::updateNavigation, onEnsureNotificationPermission = { maybeRequestNotificationPermission(autoOnly = false) })
         body.addView(pane, LinearLayout.LayoutParams(0, MATCH, 1f))
         val content = android.widget.FrameLayout(this)
@@ -903,13 +896,26 @@ class MainActivity : AppCompatActivity() {
         val ctx = this
         spacesRow.removeAllViews()
         spaceTitle.text = spaces.firstOrNull { it.id == selectedSpaceId }?.name ?: "스페이스"
-        val tealAccent = android.graphics.Color.parseColor("#C4B5FD")
+        val lavenderAccent = android.graphics.Color.parseColor("#C4B5FD")
         val selectedFill = android.graphics.Color.parseColor("#3B3165")
         val idleFill = android.graphics.Color.parseColor("#252530")
         val idleStroke = android.graphics.Color.parseColor("#343440")
         val selectedText = android.graphics.Color.parseColor("#F3EEFF")
         val idleText = android.graphics.Color.parseColor("#D8D8DE")
         val rippleColor = android.graphics.Color.parseColor("#33C4B5FD")
+        val homeSelected = friendHome.visibility == View.VISIBLE
+        homeIndicator.background = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+            cornerRadius = dp(2).toFloat()
+            setColor(if (homeSelected) lavenderAccent else android.graphics.Color.TRANSPARENT)
+        }
+        (homeIndicator.layoutParams as? android.widget.FrameLayout.LayoutParams)?.let { lp ->
+            lp.height = dp(if (homeSelected) 26 else 8)
+            homeIndicator.layoutParams = lp
+        }
+        spacesHeader.background = roundedBg(if (homeSelected) selectedFill else idleFill, 15).apply {
+            setStroke(dp(if (homeSelected) 2 else 1), if (homeSelected) lavenderAccent else idleStroke)
+        }
         spaces.forEach { space ->
             val selected = channelNavigation.visibility == View.VISIBLE && space.id == selectedSpaceId
             val initials = space.name.trim().take(2).uppercase().ifEmpty { "?" }
@@ -918,7 +924,7 @@ class MainActivity : AppCompatActivity() {
                 shape = android.graphics.drawable.GradientDrawable.RECTANGLE
                 cornerRadius = corner
                 setColor(if (selected) selectedFill else idleFill)
-                setStroke(dp(if (selected) 2 else 1), if (selected) tealAccent else idleStroke)
+                setStroke(dp(if (selected) 2 else 1), if (selected) lavenderAccent else idleStroke)
             }
             val tileMask = android.graphics.drawable.GradientDrawable().apply {
                 shape = android.graphics.drawable.GradientDrawable.RECTANGLE
@@ -929,7 +935,7 @@ class MainActivity : AppCompatActivity() {
                 background = android.graphics.drawable.GradientDrawable().apply {
                     shape = android.graphics.drawable.GradientDrawable.RECTANGLE
                     cornerRadius = dp(2).toFloat()
-                    setColor(if (selected) tealAccent else android.graphics.Color.TRANSPARENT)
+                    setColor(if (selected) lavenderAccent else android.graphics.Color.TRANSPARENT)
                 }
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
@@ -1001,6 +1007,47 @@ class MainActivity : AppCompatActivity() {
             spacesRow.addView(
                 item,
                 LinearLayout.LayoutParams(MATCH, dp(52)).apply { bottomMargin = dp(8) }
+            )
+        }
+        spacesRow.addView(
+            buildAddSpaceItem(),
+            LinearLayout.LayoutParams(MATCH, dp(52)).apply { bottomMargin = dp(8) },
+        )
+    }
+
+    private fun buildAddSpaceItem(): View {
+        val addBtn = TextView(this).apply {
+            text = "+"
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 24f)
+            setTextColor(Color.parseColor("#C4B5FD"))
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(Color.parseColor("#33C4B5FD")),
+                roundedBg(Color.parseColor("#221F33"), 15).apply {
+                    setStroke(dp(1).coerceAtLeast(1), Color.parseColor("#453C6B"))
+                },
+                roundedBg(Color.WHITE, 15),
+            )
+            isClickable = true
+            isFocusable = true
+            contentDescription = "스페이스 추가"
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = Button::class.java.name
+                }
+            }
+            setOnClickListener { openSpaceActionDialog() }
+        }
+        return android.widget.FrameLayout(this).apply {
+            minimumHeight = dp(52)
+            addView(
+                addBtn,
+                android.widget.FrameLayout.LayoutParams(MATCH, dp(48), Gravity.CENTER_VERTICAL).apply {
+                    marginStart = dp(6)
+                    marginEnd = dp(1)
+                },
             )
         }
     }
