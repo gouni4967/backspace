@@ -26,10 +26,10 @@ internal class AddFriendDialog(
     private val errorView = TextView(context)
     private val cancelBtn = TextView(context)
     private val sendBtn = TextView(context)
-    private val pendingTitle = label(context, "받은 친구 요청", 0xFFC4B5FD.toInt(), 13.5f, true)
-    private val refreshPendingBtn = label(context, "새로고침", 0xFFC4B5FD.toInt(), 12f, true)
+    private val pendingTitle = label(context, context.getString(R.string.add_friend_incoming_title), 0xFFC4B5FD.toInt(), 13.5f, true)
+    private val refreshPendingBtn = label(context, context.getString(R.string.common_refresh), 0xFFC4B5FD.toInt(), 12f, true)
     private val pendingErrorView = TextView(context)
-    private val pendingStatusView = label(context, "받은 요청을 불러오는 중...", 0xFF9494AC.toInt(), 12.5f, false)
+    private val pendingStatusView = label(context, context.getString(R.string.add_friend_incoming_loading), 0xFF9494AC.toInt(), 12.5f, false)
     private val pendingList = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val dialog = Dialog(context)
     private var sending = false
@@ -40,11 +40,11 @@ internal class AddFriendDialog(
     init {
         dialog.apply { requestWindowFeature(Window.FEATURE_NO_TITLE); setCancelable(true); setCanceledOnTouchOutside(true) }
         input.apply {
-            hint = "예: backspace_user"; setHintTextColor(0xFF6B6B82.toInt()); setTextColor(0xFFF5F5FA.toInt())
+            hint = context.getString(R.string.add_friend_username_hint); setHintTextColor(0xFF6B6B82.toInt()); setTextColor(0xFFF5F5FA.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f); background = inputBg; minHeight = dp(48)
             gravity = Gravity.CENTER_VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(12)); isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            imeOptions = EditorInfo.IME_ACTION_SEND; setImeActionLabel("요청", EditorInfo.IME_ACTION_SEND)
+            imeOptions = EditorInfo.IME_ACTION_SEND; setImeActionLabel(context.getString(R.string.add_friend_ime_action), EditorInfo.IME_ACTION_SEND)
             filters = arrayOf(InputFilter.LengthFilter(32))
             setOnFocusChangeListener { _, _ -> updateInputStroke() }
             setOnEditorActionListener { _, id, ev ->
@@ -63,8 +63,8 @@ internal class AddFriendDialog(
             visibility = View.GONE; background = box(0xFF2B1A22.toInt(), 10f, 0xFF66303E.toInt(), 1f)
             setTextColor(0xFFFF7A88.toInt()); setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f); setPadding(dp(12), dp(9), dp(12), dp(9))
         }
-        setupBtn(cancelBtn, "취소", 0xFFD4D4E4.toInt(), 0xFF242432.toInt(), 0xFF353548.toInt()) { if (!sending) dismiss() }
-        setupBtn(sendBtn, "요청 보내기", Color.WHITE, 0xFF7C6CF6.toInt(), 0xFF9385FA.toInt()) { submit() }
+        setupBtn(cancelBtn, context.getString(R.string.common_cancel), 0xFFD4D4E4.toInt(), 0xFF242432.toInt(), 0xFF353548.toInt()) { if (!sending) dismiss() }
+        setupBtn(sendBtn, context.getString(R.string.add_friend_send), Color.WHITE, 0xFF7C6CF6.toInt(), 0xFF9385FA.toInt()) { submit() }
         val actions = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(cancelBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(10) })
@@ -73,9 +73,9 @@ internal class AddFriendDialog(
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL; isClickable = true; elevation = dpF(16f)
             background = box(0xFF1A1A23.toInt(), 20f, 0xFF2D2D3D.toInt(), 1f); setPadding(dp(22), dp(22), dp(22), dp(20))
-            addView(label(context, "친구 추가", 0xFFF5F5FA.toInt(), 19f, true))
-            addView(label(context, "상대방의 사용자 이름을 입력해 친구 요청을 보내세요.", 0xFFA0A0B8.toInt(), 13.5f, false).apply { setLineSpacing(dpF(2f), 1f) }, lp(6))
-            addView(label(context, "사용자 이름", 0xFFC8C8DC.toInt(), 12.5f, true), lp(18))
+            addView(label(context, context.getString(R.string.add_friend_title), 0xFFF5F5FA.toInt(), 19f, true))
+            addView(label(context, context.getString(R.string.add_friend_subtitle), 0xFFA0A0B8.toInt(), 13.5f, false).apply { setLineSpacing(dpF(2f), 1f) }, lp(6))
+            addView(label(context, context.getString(R.string.add_friend_username_label), 0xFFC8C8DC.toInt(), 12.5f, true), lp(18))
             addView(input, lp(8))
             addView(errorView, lp(10))
             addView(actions, lp(18))
@@ -127,11 +127,11 @@ internal class AddFriendDialog(
         dialog.setCancelable(!sending); dialog.setCanceledOnTouchOutside(!sending)
         input.isEnabled = !sending; cancelBtn.isEnabled = !sending; sendBtn.isEnabled = !sending
         cancelBtn.alpha = if (sending) 0.5f else 1f; sendBtn.alpha = if (sending) 0.65f else 1f
-        sendBtn.text = if (sending) "전송 중..." else "요청 보내기"
+        sendBtn.text = if (sending) context.getString(R.string.add_friend_sending) else context.getString(R.string.add_friend_send)
     }
 
     fun setPendingRequests(requests: List<IncomingFriendRequest>, loading: Boolean, error: String? = null, busyIds: Set<String> = emptySet()) {
-        pendingTitle.text = if (requests.isNotEmpty()) "받은 친구 요청 · ${requests.size}" else "받은 친구 요청"
+        pendingTitle.text = if (requests.isNotEmpty()) context.getString(R.string.add_friend_incoming_title_count, requests.size) else context.getString(R.string.add_friend_incoming_title)
         refreshPendingBtn.isEnabled = !loading; refreshPendingBtn.alpha = if (loading) 0.5f else 1f
         val err = error?.trim().orEmpty()
         pendingErrorView.text = err; pendingErrorView.visibility = if (err.isNotEmpty()) View.VISIBLE else View.GONE
@@ -141,7 +141,7 @@ internal class AddFriendDialog(
             requests.forEachIndexed { idx, req -> pendingList.addView(buildPendingRow(req, req.id in busyIds), lp(if (idx == 0) 0 else 8)) }
         } else {
             pendingList.visibility = View.GONE
-            pendingStatusView.text = if (loading) "받은 요청을 불러오는 중..." else "받은 친구 요청이 없어요."
+            pendingStatusView.text = if (loading) context.getString(R.string.add_friend_incoming_loading) else context.getString(R.string.add_friend_incoming_empty)
             pendingStatusView.visibility = View.VISIBLE
         }
     }
@@ -156,8 +156,8 @@ internal class AddFriendDialog(
         }
         val rowActions = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(compactBtn("거절", 0xFFD4D4E4.toInt(), 0xFF242432.toInt(), 0xFF353548.toInt(), !busy) { onRespond(req, false) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
-            addView(compactBtn(if (busy) "처리 중..." else "수락", Color.WHITE, 0xFF7C6CF6.toInt(), 0xFF9385FA.toInt(), !busy) { onRespond(req, true) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f))
+            addView(compactBtn(context.getString(R.string.add_friend_decline), 0xFFD4D4E4.toInt(), 0xFF242432.toInt(), 0xFF353548.toInt(), !busy) { onRespond(req, false) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+            addView(compactBtn(if (busy) context.getString(R.string.add_friend_processing) else context.getString(R.string.add_friend_accept), Color.WHITE, 0xFF7C6CF6.toInt(), 0xFF9385FA.toInt(), !busy) { onRespond(req, true) }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f))
         }
         return LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL; background = box(0xFF14141D.toInt(), 12f, 0xFF2C2C3E.toInt(), 1f); setPadding(dp(12), dp(10), dp(12), dp(10))
@@ -175,7 +175,7 @@ internal class AddFriendDialog(
     private fun submit() {
         if (sending) return
         val username = input.text?.toString().orEmpty().trim()
-        if (username.isEmpty()) { showError("사용자 이름을 입력해 주세요."); input.requestFocus(); return }
+        if (username.isEmpty()) { showError(context.getString(R.string.add_friend_empty_error)); input.requestFocus(); return }
         showError(""); onSend(username)
     }
 

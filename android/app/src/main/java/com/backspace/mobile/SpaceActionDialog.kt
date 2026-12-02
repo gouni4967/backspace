@@ -41,16 +41,16 @@ internal class SpaceActionDialog(
     private val joinTabBtn = TextView(context)
     private val createSection = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val joinSection = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-    private val nameInput = field("예: 우리 팀 스페이스", 100)
-    private val descInput = field("스페이스 설명 (선택, 최대 200자)", 200, multiLine = true)
+    private val nameInput = field(context.getString(R.string.space_action_name_hint), 100)
+    private val descInput = field(context.getString(R.string.space_action_desc_hint), 200, multiLine = true)
     private val visibilityButtons = LinkedHashMap<String, TextView>()
-    private val inviteInput = field("초대 코드 또는 https://.../join/코드", 256)
-    private val requestNotice = label("이 스페이스는 관리자 승인이 필요합니다. 참가 신청 메모를 남겨 보세요.", 0xFFC4B5FD.toInt(), 12.5f, false).apply {
+    private val inviteInput = field(context.getString(R.string.space_action_invite_hint), 256)
+    private val requestNotice = label(context.getString(R.string.space_action_request_notice), 0xFFC4B5FD.toInt(), 12.5f, false).apply {
         background = box(0xFF26233D.toInt(), 10f, 0xFF423867.toInt(), 1f)
         setPadding(dp(12), dp(9), dp(12), dp(9))
         visibility = View.GONE
     }
-    private val requestNoteInput = field("참가 신청 메모 (선택, 최대 200자)", 200, multiLine = true).apply { visibility = View.GONE }
+    private val requestNoteInput = field(context.getString(R.string.space_action_request_note_hint), 200, multiLine = true).apply { visibility = View.GONE }
     private val statusView = TextView(context).apply {
         visibility = View.GONE
         background = box(0xFF2B1A22.toInt(), 10f, 0xFF66303E.toInt(), 1f)
@@ -73,8 +73,8 @@ internal class SpaceActionDialog(
         nameInput.addTextChangedListener(clearOnEdit)
         inviteInput.addTextChangedListener(clearOnEdit)
 
-        setupTabBtn(createTabBtn, "스페이스 만들기") { if (!busy) { tab = Tab.CREATE; requestSpaceId = null; clearMessage(); renderState() } }
-        setupTabBtn(joinTabBtn, "스페이스 참가") { if (!busy) { tab = Tab.JOIN; clearMessage(); renderState() } }
+        setupTabBtn(createTabBtn, context.getString(R.string.space_action_tab_create)) { if (!busy) { tab = Tab.CREATE; requestSpaceId = null; clearMessage(); renderState() } }
+        setupTabBtn(joinTabBtn, context.getString(R.string.space_action_tab_join)) { if (!busy) { tab = Tab.JOIN; clearMessage(); renderState() } }
         val tabs = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             background = box(0xFF121219.toInt(), 12f, 0xFF2B2B3A.toInt(), 1f)
@@ -84,7 +84,8 @@ internal class SpaceActionDialog(
         }
 
         val visRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        VISIBILITY_OPTIONS.forEach { (key, title) ->
+        VISIBILITY_KEYS.forEach { key ->
+            val title = visibilityLabel(key)
             val chip = label(title, 0xFFD4D4E4.toInt(), 12.5f, true).apply {
                 gravity = Gravity.CENTER; minHeight = dp(40); isClickable = true; isFocusable = true
                 setPadding(dp(8), dp(8), dp(8), dp(8))
@@ -96,23 +97,23 @@ internal class SpaceActionDialog(
             })
         }
         createSection.apply {
-            addView(label("스페이스 이름", 0xFFB8B8CC.toInt(), 12.5f, true), lp(14))
+            addView(label(context.getString(R.string.space_action_name_label), 0xFFB8B8CC.toInt(), 12.5f, true), lp(14))
             addView(nameInput, lp(6))
-            addView(label("공개 범위", 0xFFB8B8CC.toInt(), 12.5f, true), lp(12))
+            addView(label(context.getString(R.string.space_action_visibility_label), 0xFFB8B8CC.toInt(), 12.5f, true), lp(12))
             addView(visRow, lp(6))
-            addView(label("설명 (선택)", 0xFFB8B8CC.toInt(), 12.5f, true), lp(12))
+            addView(label(context.getString(R.string.space_action_desc_label), 0xFFB8B8CC.toInt(), 12.5f, true), lp(12))
             addView(descInput, lp(6))
         }
 
         joinSection.apply {
-            addView(label("초대 코드 또는 링크", 0xFFB8B8CC.toInt(), 12.5f, true), lp(14))
+            addView(label(context.getString(R.string.space_action_invite_label), 0xFFB8B8CC.toInt(), 12.5f, true), lp(14))
             addView(inviteInput, lp(6))
             addView(requestNotice, lp(10))
             addView(requestNoteInput, lp(8))
         }
 
-        setupBtn(cancelBtn, "취소", 0xFFD4D4E4.toInt(), 0xFF242432.toInt(), 0xFF353548.toInt()) { if (!busy) dismiss() }
-        setupBtn(submitBtn, "만들기", Color.WHITE, 0xFF7C6CF6.toInt(), 0xFF9385FA.toInt()) { submit() }
+        setupBtn(cancelBtn, context.getString(R.string.common_cancel), 0xFFD4D4E4.toInt(), 0xFF242432.toInt(), 0xFF353548.toInt()) { if (!busy) dismiss() }
+        setupBtn(submitBtn, context.getString(R.string.space_action_tab_create), Color.WHITE, 0xFF7C6CF6.toInt(), 0xFF9385FA.toInt()) { submit() }
         val actions = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(cancelBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(10) })
@@ -123,8 +124,8 @@ internal class SpaceActionDialog(
             orientation = LinearLayout.VERTICAL; isClickable = true; elevation = dpF(16f)
             background = box(0xFF1A1A23.toInt(), 20f, 0xFF2D2D3D.toInt(), 1f)
             setPadding(dp(20), dp(20), dp(20), dp(18))
-            addView(label("스페이스 추가", 0xFFF5F5FA.toInt(), 19f, true))
-            addView(label("새 스페이스를 만들거나 초대 코드로 참가하세요.", 0xFF9494AC.toInt(), 13f, false), lp(4))
+            addView(label(context.getString(R.string.space_action_title), 0xFFF5F5FA.toInt(), 19f, true))
+            addView(label(context.getString(R.string.space_action_subtitle), 0xFF9494AC.toInt(), 13f, false), lp(4))
             addView(tabs, lp(14))
             addView(createSection, lp(0))
             addView(joinSection, lp(0))
@@ -196,12 +197,12 @@ internal class SpaceActionDialog(
         submitBtn.isEnabled = !busy
         submitBtn.alpha = if (busy) 0.6f else 1f
         submitBtn.text = when {
-            busy && isCreate -> "만드는 중..."
-            busy && pendingReq -> "신청 중..."
-            busy -> "참가 중..."
-            isCreate -> "스페이스 만들기"
-            pendingReq -> "참가 신청 보내기"
-            else -> "스페이스 참가"
+            busy && isCreate -> context.getString(R.string.space_action_creating)
+            busy && pendingReq -> context.getString(R.string.space_action_requesting)
+            busy -> context.getString(R.string.space_action_joining)
+            isCreate -> context.getString(R.string.space_action_tab_create)
+            pendingReq -> context.getString(R.string.space_action_submit_request)
+            else -> context.getString(R.string.space_action_tab_join)
         }
     }
 
@@ -210,7 +211,7 @@ internal class SpaceActionDialog(
         clearMessage()
         if (tab == Tab.CREATE) {
             val name = nameInput.text?.toString().orEmpty().trim()
-            if (name.isEmpty()) { showError("스페이스 이름을 입력해 주세요."); nameInput.requestFocus(); return }
+            if (name.isEmpty()) { showError(context.getString(R.string.space_action_name_required)); nameInput.requestFocus(); return }
             onCreate(name, visibility, descInput.text?.toString()?.trim()?.takeIf { it.isNotEmpty() })
             return
         }
@@ -220,8 +221,14 @@ internal class SpaceActionDialog(
             return
         }
         val invite = inviteInput.text?.toString().orEmpty().trim()
-        if (invite.isEmpty()) { showError("초대 코드 또는 링크를 입력해 주세요."); inviteInput.requestFocus(); return }
+        if (invite.isEmpty()) { showError(context.getString(R.string.space_action_invite_required)); inviteInput.requestFocus(); return }
         onJoin(invite)
+    }
+
+    private fun visibilityLabel(key: String): String = when (key) {
+        "request" -> context.getString(R.string.space_action_visibility_request)
+        "public" -> context.getString(R.string.space_action_visibility_public)
+        else -> context.getString(R.string.space_action_visibility_private)
     }
 
     private fun setupTabBtn(v: TextView, text: String, click: () -> Unit) = v.apply {
@@ -257,6 +264,6 @@ internal class SpaceActionDialog(
     private fun dpF(v: Float) = v * density
 
     private companion object {
-        val VISIBILITY_OPTIONS = linkedMapOf("private" to "비공개", "request" to "참가 신청", "public" to "공개")
+        val VISIBILITY_KEYS = listOf("private", "request", "public")
     }
 }

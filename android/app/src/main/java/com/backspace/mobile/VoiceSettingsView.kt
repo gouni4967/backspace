@@ -1,16 +1,33 @@
 package com.backspace.mobile
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.text.TextUtils
+import android.util.Size
 import android.view.Gravity
+import android.view.Surface
+import android.view.TextureView
 import android.view.View
 import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
@@ -21,6 +38,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.backspace.mobile.data.AppSettings
 import com.backspace.mobile.data.AppSettingsStore
+import com.backspace.mobile.voice.AppSoundPlayer
 import com.backspace.mobile.voice.VoicePhase
 import com.backspace.mobile.voice.VoiceSessionService
 import com.backspace.mobile.voice.VoiceStateStore
@@ -30,6 +48,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -37,21 +57,44 @@ import kotlin.math.sin
 internal class VoiceSettingsView(
     private val act: AppCompatActivity,
     private val onRequestMicPermission: () -> Unit,
+    private val onRequestCameraPermission: () -> Unit = {},
+    private val onPipSettingChanged: () -> Unit = {},
 ) : LinearLayout(act) {
+    private data class CameraOption(
+        val id: String?,
+        val label: String,
+        val isFront: Boolean,
+        val sensorOrientation: Int = 0,
+    )
+
     private val store = AppSettingsStore(act)
     private var syncing = false
     private var stateJob: Job? = null
     private var meterJob: Job? = null
     private var testToneJob: Job? = null
 
+    private var cameraOptions: List<CameraOption> = emptyList()
+    private val cameraOptionViews = LinkedHashMap<String?, TextView>()
+    private var previewActive = false
+    private var pendingStartPreview = false
+    private var previewGeneration = 0
+    private var cameraThread: HandlerThread? = null
+    private var cameraHandler: Handler? = null
+    private var cameraDevice: CameraDevice? = null
+    private var captureSession: CameraCaptureSession? = null
+    private var previewSurface: Surface? = null
+    private var activeCameraSize: Size? = null
+    private var activeCameraFront = true
+    private var activeCameraOrientation = 0
+
     private val micPermBanner = LinearLayout(act).apply {
         orientation = VERTICAL
         background = box(C_ACTIVE, 12, C_ACCENT)
         setPadding(dp(12), dp(10), dp(12), dp(10))
         visibility = GONE
-        addView(txt("마이크 접근 권한이 없어요.", 13f, C_TEXT, true))
-        addView(txt("음성 채널에서 말하려면 마이크 권한을 허용하세요.", 12f, C_SOFT), lpTop(3, 8))
-        addView(btn("마이크 접근 허용", C_ACCENT, C_TEXT) { onRequestMicPermission() })
+        addView(txt(act.getString(R.string.voice_settings_mic_denied_title), 13f, C_TEXT, true))
+        addView(txt(act.getString(R.string.voice_settings_mic_denied_desc), 12f, C_SOFT), lpTop(3, 8))
+        addView(btn(act.getString(R.string.voice_settings_mic_grant_btn), C_ACCENT, C_TEXT) { onRequestMicPermission() })
     }
 
     private val inputVolValue = txt("100%", 12f, C_SOFT, true)
@@ -60,7 +103,7 @@ internal class VoiceSettingsView(
         updateSettings { it.copy(inputVolumePercent = percent) }
     }
     private val meterBars = ArrayList<View>(METER_BAR_COUNT)
-    private val meterHint = txt("음성 채널에 참가하면 입력 레벨 미터가 활성화돼요.", 12f, C_MUTED)
+    private val meterHint = txt(act.getString(R.string.voice_settings_meter_idle), 12f, C_MUTED)
 
     private val routeButtons = LinkedHashMap<String, TextView>()
     private val activeOutputView = txt("", 12f, C_SOFT).apply { visibility = GONE }
@@ -69,7 +112,7 @@ internal class VoiceSettingsView(
         outputVolValue.text = "${percent}%"
         updateSettings { it.copy(outputVolumePercent = percent) }
     }
-    private val testSoundBtn = btn("테스트 소리 재생", C_ACTIVE, C_TEXT, C_ACCENT) { playTestTone() }
+    private val testSoundBtn = btn(act.getString(R.string.voice_settings_test_sound), C_ACTIVE, C_TEXT, C_ACCENT) { playTestTone() }
 
     private val noiseSuppressionSwitch = purpleSwitch { enabled ->
         updateSettings { it.copy(noiseSuppression = enabled) }
@@ -81,14 +124,91 @@ internal class VoiceSettingsView(
         updateSettings { it.copy(autoGainControl = enabled) }
     }
 
+    private val effectVolValue = txt("100%", 12f, C_SOFT, true)
+    private val effectVolSeek = purpleSeekBar { percent ->
+        effectVolValue.text = "${percent}%"
+        updateSettings { it.copy(soundEffectVolumePercent = percent) }
+    }
+    private val testEffectBtn = btn(act.getString(R.string.voice_settings_test_effect), C_ACTIVE, C_TEXT, C_ACCENT) {
+        if (!AppSoundPlayer.play(act, AppSoundPlayer.SoundEffect.JOIN)) {
+            Toast.makeText(act, act.getString(R.string.voice_settings_effects_zero), Toast.LENGTH_SHORT).show()
+        }
+    }
+    private val messageSoundAllSwitch = purpleSwitch { enabled ->
+        updateSettings { it.copy(messageSoundAllChannels = enabled) }
+    }
+
+    private val cameraPermBanner = LinearLayout(act).apply {
+        orientation = VERTICAL
+        background = box(C_ACTIVE, 12, C_ACCENT)
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+        visibility = GONE
+        addView(txt(act.getString(R.string.voice_settings_camera_denied_title), 13f, C_TEXT, true))
+        addView(txt(act.getString(R.string.voice_settings_camera_denied_desc), 12f, C_SOFT), lpTop(3, 8))
+        addView(btn(act.getString(R.string.voice_settings_camera_grant_btn), C_ACCENT, C_TEXT) {
+            onRequestCameraPermission()
+        })
+    }
+    private val cameraListBox = LinearLayout(act).apply { orientation = VERTICAL }
+    private val cameraEmptyHint = txt(act.getString(R.string.voice_settings_camera_none), 12f, C_MUTED).apply {
+        visibility = GONE
+    }
+    private val previewTexture = TextureView(act).apply {
+        visibility = GONE
+        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                if (previewActive) {
+                    openSelectedCameraPreview(surface, width, height)
+                }
+            }
+
+            override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                if (previewActive) {
+                    applyPreviewTransform(width, height)
+                }
+            }
+
+            override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                stopCameraHardwareOnly()
+                return true
+            }
+
+            override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+        }
+    }
+    private val previewPlaceholder = txt(act.getString(R.string.voice_settings_preview_off), 12.5f, C_MUTED).apply {
+        gravity = Gravity.CENTER
+        setPadding(dp(16), dp(16), dp(16), dp(16))
+    }
+    private val previewFrame = FrameLayout(act).apply {
+        background = box(C_VIDEO_BG, 14, C_BORDER)
+        clipToOutline = true
+        addView(previewTexture, FrameLayout.LayoutParams(-1, -1))
+        addView(previewPlaceholder, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+    }
+    private val previewToggleBtn = btn(act.getString(R.string.voice_settings_preview_start), C_ACTIVE, C_TEXT, C_ACCENT) {
+        if (previewActive) {
+            stopCameraPreview()
+        } else {
+            requestStartCameraPreview()
+        }
+    }
+
+    private val pipSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+        act.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    private val pipSwitch = purpleSwitch { enabled ->
+        updateSettings { it.copy(pipEnabled = enabled) }
+        onPipSettingChanged()
+    }
+
     init {
         orientation = VERTICAL
         visibility = GONE
 
-        addView(txt("입력 장치", 12f, C_MUTED, true), lpTop(2, 6))
+        addView(txt(act.getString(R.string.voice_settings_input_section), 12f, C_MUTED, true), lpTop(2, 6))
         addView(card().apply {
             addView(micPermBanner, lpTop(0, 12))
-            addView(sliderHeader("마이크 음량", inputVolValue))
+            addView(sliderHeader(act.getString(R.string.voice_settings_input_volume), inputVolValue))
             addView(inputVolSeek, lpTop(6))
             val meterRow = LinearLayout(act).apply {
                 orientation = HORIZONTAL
@@ -105,12 +225,12 @@ internal class VoiceSettingsView(
             addView(meterHint, lpTop(8))
         }, lpTop(0, 12))
 
-        addView(txt("출력 장치", 12f, C_MUTED, true), lpTop(4, 6))
+        addView(txt(act.getString(R.string.voice_settings_output_section), 12f, C_MUTED, true), lpTop(4, 6))
         addView(card().apply {
-            addView(txt("출력 경로", 13f, C_TEXT, true))
+            addView(txt(act.getString(R.string.voice_settings_output_route), 13f, C_TEXT, true))
             val routeRow = LinearLayout(act).apply { orientation = HORIZONTAL }
-            ROUTE_LABELS.forEach { (key, label) ->
-                val pill = txt(label, 13f, C_TEXT, true).apply {
+            ROUTE_KEYS.forEach { key ->
+                val pill = txt(routeLabel(key), 13f, C_TEXT, true).apply {
                     gravity = Gravity.CENTER
                     minHeight = dp(42)
                     isClickable = true
@@ -127,42 +247,81 @@ internal class VoiceSettingsView(
             }
             addView(routeRow, lpTop(8))
             addView(
-                txt("자동은 블루투스 · 유선 이어폰 · 스피커 순으로 출력 장치를 선택해요.", 12f, C_MUTED),
+                txt(act.getString(R.string.voice_settings_route_hint), 12f, C_MUTED),
                 lpTop(6),
             )
             addView(activeOutputView, lpTop(4))
             addView(divider())
-            addView(sliderHeader("출력 음량", outputVolValue))
+            addView(sliderHeader(act.getString(R.string.voice_settings_output_volume), outputVolValue))
             addView(outputVolSeek, lpTop(6, 12))
             addView(testSoundBtn)
         }, lpTop(0, 12))
 
-        addView(txt("음성 처리", 12f, C_MUTED, true), lpTop(4, 6))
+        addView(txt(act.getString(R.string.voice_settings_processing_section), 12f, C_MUTED, true), lpTop(4, 6))
         addView(card().apply {
             addView(
                 toggleRow(
-                    "소음 제거",
-                    "주변 배경 소음과 잡음을 줄여요. (WebRTC · 기기 소음 억제)",
+                    act.getString(R.string.voice_settings_noise_title),
+                    act.getString(R.string.voice_settings_noise_desc),
                     noiseSuppressionSwitch,
                 )
             )
             addView(divider())
             addView(
                 toggleRow(
-                    "에코 제거",
-                    "스피커 소리가 마이크로 다시 들어가는 울림을 제거해요.",
+                    act.getString(R.string.voice_settings_echo_title),
+                    act.getString(R.string.voice_settings_echo_desc),
                     echoCancellationSwitch,
                 )
             )
             addView(divider())
             addView(
                 toggleRow(
-                    "마이크 음량 자동 조절",
-                    "말하는 크기에 맞춰 마이크 음량을 자동으로 조절해요.",
+                    act.getString(R.string.voice_settings_agc_title),
+                    act.getString(R.string.voice_settings_agc_desc),
                     autoGainSwitch,
                 )
             )
         }, lpTop(0, 12))
+
+        addView(txt(act.getString(R.string.voice_settings_effects_section), 12f, C_MUTED, true), lpTop(4, 6))
+        addView(card().apply {
+            addView(sliderHeader(act.getString(R.string.voice_settings_effects_volume), effectVolValue))
+            addView(txt(act.getString(R.string.voice_settings_effects_desc), 12f, C_MUTED), lpTop(4))
+            addView(effectVolSeek, lpTop(6, 10))
+            addView(testEffectBtn)
+            addView(divider())
+            addView(
+                toggleRow(
+                    act.getString(R.string.voice_settings_msg_sound_title),
+                    act.getString(R.string.voice_settings_msg_sound_desc),
+                    messageSoundAllSwitch,
+                )
+            )
+        }, lpTop(0, 12))
+
+        addView(txt(act.getString(R.string.voice_settings_video_section), 12f, C_MUTED, true), lpTop(4, 6))
+        addView(card().apply {
+            addView(cameraPermBanner, lpTop(0, 12))
+            addView(txt(act.getString(R.string.voice_settings_camera_label), 13f, C_TEXT, true))
+            addView(cameraListBox, lpTop(8))
+            addView(cameraEmptyHint, lpTop(6))
+            addView(previewFrame, LayoutParams(-1, dp(196)).apply { topMargin = dp(12); bottomMargin = dp(10) })
+            addView(previewToggleBtn)
+        }, lpTop(0, 12))
+
+        if (pipSupported) {
+            addView(txt(act.getString(R.string.voice_settings_pip_section), 12f, C_MUTED, true), lpTop(4, 6))
+            addView(card().apply {
+                addView(
+                    toggleRow(
+                        act.getString(R.string.voice_settings_pip_title),
+                        act.getString(R.string.voice_settings_pip_desc),
+                        pipSwitch,
+                    )
+                )
+            }, lpTop(0, 12))
+        }
 
         refresh()
     }
@@ -181,11 +340,31 @@ internal class VoiceSettingsView(
         noiseSuppressionSwitch.isChecked = s.noiseSuppression
         echoCancellationSwitch.isChecked = s.echoCancellation
         autoGainSwitch.isChecked = s.autoGainControl
+        effectVolSeek.progress = s.soundEffectVolumePercent
+        effectVolValue.text = "${s.soundEffectVolumePercent}%"
+        messageSoundAllSwitch.isChecked = s.messageSoundAllChannels
+        if (pipSupported) pipSwitch.isChecked = s.pipEnabled
         syncing = false
 
         renderRoutePills(s.outputRoute)
+        refreshCameraOptions(s.cameraDeviceId)
         renderVoiceState(VoiceStateStore.state.value)
         renderMicLevel(VoiceStateStore.micLevel.value)
+    }
+
+    fun onCameraPermissionResult(granted: Boolean) {
+        val shouldStart = pendingStartPreview
+        pendingStartPreview = false
+        refreshCameraOptions(store.load().cameraDeviceId)
+        if (granted) {
+            cameraPermBanner.visibility = GONE
+            if (shouldStart && visibility == VISIBLE) {
+                startCameraPreview()
+            }
+        } else {
+            cameraPermBanner.visibility = VISIBLE
+            Toast.makeText(act, act.getString(R.string.voice_settings_camera_denied_toast), Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun startObserving() {
@@ -202,7 +381,14 @@ internal class VoiceSettingsView(
         stateJob?.cancel(); stateJob = null
         meterJob?.cancel(); meterJob = null
         testToneJob?.cancel(); testToneJob = null
+        pendingStartPreview = false
+        stopCameraPreview()
         renderMicLevel(0f)
+    }
+
+    fun onHostStop() {
+        pendingStartPreview = false
+        stopCameraPreview()
     }
 
     override fun onDetachedFromWindow() {
@@ -216,16 +402,406 @@ internal class VoiceSettingsView(
         return next
     }
 
+    private fun refreshCameraOptions(selectedId: String?) {
+        val detected = enumerateCameras()
+        val hasHardware = detected.isNotEmpty()
+        cameraOptions = if (hasHardware) {
+            listOf(CameraOption(id = null, label = act.getString(R.string.voice_settings_camera_auto), isFront = true)) + detected
+        } else {
+            emptyList()
+        }
+        val effectiveSelected = if (selectedId != null && detected.any { it.id == selectedId }) selectedId else null
+        if (selectedId != null && effectiveSelected == null && hasHardware) {
+            store.update { it.copy(cameraDeviceId = null) }
+        }
+
+        val camGranted = ContextCompat.checkSelfPermission(act, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        cameraPermBanner.visibility = if (!hasHardware || camGranted) GONE else VISIBLE
+
+        cameraListBox.removeAllViews()
+        cameraOptionViews.clear()
+        if (!hasHardware) {
+            cameraEmptyHint.visibility = VISIBLE
+            previewToggleBtn.isEnabled = false
+            previewToggleBtn.alpha = 0.5f
+            if (previewActive) stopCameraPreview()
+            return
+        }
+        cameraEmptyHint.visibility = GONE
+        previewToggleBtn.isEnabled = true
+        previewToggleBtn.alpha = 1f
+
+        cameraOptions.forEachIndexed { idx, opt ->
+            val pill = txt(opt.label, 13f, C_TEXT, true).apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                minHeight = dp(42)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    val prev = store.load().cameraDeviceId
+                    val updated = updateSettings { it.copy(cameraDeviceId = opt.id) }
+                    renderCameraPills(updated.cameraDeviceId)
+                    if (previewActive && prev != updated.cameraDeviceId) {
+                        restartCameraPreview()
+                    }
+                }
+            }
+            cameraOptionViews[opt.id] = pill
+            cameraListBox.addView(pill, lpTop(if (idx == 0) 0 else 6))
+        }
+        renderCameraPills(effectiveSelected)
+    }
+
+    private fun renderCameraPills(selectedId: String?) {
+        cameraOptionViews.forEach { (id, view) ->
+            val selected = id == selectedId
+            val label = view.text.toString()
+            view.isSelected = selected
+            view.contentDescription = if (selected) act.getString(R.string.common_selected_a11y, label) else label
+            view.background = box(if (selected) C_ACTIVE else C_CARD, 12, if (selected) C_SOFT else C_BORDER)
+            view.setTextColor(if (selected) C_TEXT else C_MUTED)
+        }
+    }
+
+    private fun enumerateCameras(): List<CameraOption> {
+        val manager = act.getSystemService(CameraManager::class.java) ?: return emptyList()
+        val ids = runCatching { manager.cameraIdList }.getOrNull().orEmpty()
+        if (ids.isEmpty()) return emptyList()
+
+        data class RawCam(val id: String, val facing: Int, val orientation: Int)
+        val raw = ids.mapNotNull { id ->
+            runCatching {
+                val chars = manager.getCameraCharacteristics(id)
+                val facing = chars.get(CameraCharacteristics.LENS_FACING) ?: CameraCharacteristics.LENS_FACING_BACK
+                val orient = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
+                RawCam(id, facing, orient)
+            }.getOrNull()
+        }
+        val frontCount = raw.count { it.facing == CameraCharacteristics.LENS_FACING_FRONT }
+        val backCount = raw.count { it.facing == CameraCharacteristics.LENS_FACING_BACK }
+        val extCount = raw.count { it.facing != CameraCharacteristics.LENS_FACING_FRONT && it.facing != CameraCharacteristics.LENS_FACING_BACK }
+
+        var frontIdx = 0
+        var backIdx = 0
+        var extIdx = 0
+        val sorted = raw.sortedBy {
+            when (it.facing) {
+                CameraCharacteristics.LENS_FACING_FRONT -> 0
+                CameraCharacteristics.LENS_FACING_BACK -> 1
+                else -> 2
+            }
+        }
+        return sorted.map { cam ->
+            val label = when (cam.facing) {
+                CameraCharacteristics.LENS_FACING_FRONT -> {
+                    frontIdx++
+                    if (frontCount > 1) act.getString(R.string.voice_settings_camera_front_n, frontIdx)
+                    else act.getString(R.string.voice_settings_camera_front)
+                }
+                CameraCharacteristics.LENS_FACING_BACK -> {
+                    backIdx++
+                    if (backCount > 1) act.getString(R.string.voice_settings_camera_back_n, backIdx)
+                    else act.getString(R.string.voice_settings_camera_back)
+                }
+                else -> {
+                    extIdx++
+                    if (extCount > 1) act.getString(R.string.voice_settings_camera_external_n, extIdx)
+                    else act.getString(R.string.voice_settings_camera_external)
+                }
+            }
+            CameraOption(
+                id = cam.id,
+                label = label,
+                isFront = cam.facing == CameraCharacteristics.LENS_FACING_FRONT,
+                sensorOrientation = cam.orientation,
+            )
+        }
+    }
+
+    private fun resolveTargetCamera(): CameraOption? {
+        val selectedId = store.load().cameraDeviceId
+        val hardware = cameraOptions.filter { it.id != null }
+        if (hardware.isEmpty()) return null
+        if (selectedId != null) {
+            hardware.firstOrNull { it.id == selectedId }?.let { return it }
+        }
+        return hardware.firstOrNull { it.isFront } ?: hardware.first()
+    }
+
+    private fun requestStartCameraPreview() {
+        if (cameraOptions.none { it.id != null }) return
+        val granted = ContextCompat.checkSelfPermission(act, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            pendingStartPreview = true
+            cameraPermBanner.visibility = VISIBLE
+            onRequestCameraPermission()
+            return
+        }
+        startCameraPreview()
+    }
+
+    private fun startCameraPreview() {
+        val target = resolveTargetCamera()
+        if (target?.id == null) {
+            showPreviewError(act.getString(R.string.voice_settings_camera_none))
+            return
+        }
+        previewActive = true
+        previewToggleBtn.text = act.getString(R.string.voice_settings_preview_stop)
+        previewToggleBtn.background = box(C_DANGER, 12, 0)
+        previewPlaceholder.text = act.getString(R.string.voice_settings_preview_starting)
+        previewPlaceholder.setTextColor(C_MUTED)
+        previewPlaceholder.visibility = VISIBLE
+        previewTexture.visibility = VISIBLE
+
+        if (previewTexture.isAvailable) {
+            openSelectedCameraPreview(previewTexture.surfaceTexture ?: return, previewTexture.width, previewTexture.height)
+        }
+    }
+
+    private fun restartCameraPreview() {
+        stopCameraHardwareOnly()
+        if (!previewActive) return
+        previewPlaceholder.text = act.getString(R.string.voice_settings_preview_starting)
+        previewPlaceholder.setTextColor(C_MUTED)
+        previewPlaceholder.visibility = VISIBLE
+        if (previewTexture.isAvailable) {
+            openSelectedCameraPreview(previewTexture.surfaceTexture ?: return, previewTexture.width, previewTexture.height)
+        }
+    }
+
+    private fun stopCameraPreview() {
+        previewActive = false
+        stopCameraHardwareOnly()
+        previewTexture.visibility = GONE
+        previewPlaceholder.text = act.getString(R.string.voice_settings_preview_off)
+        previewPlaceholder.setTextColor(C_MUTED)
+        previewPlaceholder.visibility = VISIBLE
+        previewToggleBtn.text = act.getString(R.string.voice_settings_preview_start)
+        previewToggleBtn.background = box(C_ACTIVE, 12, C_ACCENT)
+    }
+
+    private fun stopCameraHardwareOnly() {
+        previewGeneration++
+        runCatching { captureSession?.close() }
+        captureSession = null
+        runCatching { cameraDevice?.close() }
+        cameraDevice = null
+        runCatching { previewSurface?.release() }
+        previewSurface = null
+        cameraThread?.quitSafely()
+        cameraThread = null
+        cameraHandler = null
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun openSelectedCameraPreview(surfaceTexture: SurfaceTexture, viewWidth: Int, viewHeight: Int) {
+        if (ContextCompat.checkSelfPermission(act, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            stopCameraPreview()
+            cameraPermBanner.visibility = VISIBLE
+            return
+        }
+        val target = resolveTargetCamera()
+        val camId = target?.id
+        if (camId == null) {
+            showPreviewError(act.getString(R.string.voice_settings_camera_none))
+            return
+        }
+        val manager = act.getSystemService(CameraManager::class.java)
+        if (manager == null) {
+            showPreviewError(act.getString(R.string.voice_settings_preview_failed))
+            return
+        }
+
+        stopCameraHardwareOnly()
+        val gen = ++previewGeneration
+        val thread = HandlerThread("BackspaceCamPreview").also { it.start() }
+        val handler = Handler(thread.looper)
+        cameraThread = thread
+        cameraHandler = handler
+
+        val chosenSize = runCatching {
+            val chars = manager.getCameraCharacteristics(camId)
+            val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+            val sizes = map?.getOutputSizes(SurfaceTexture::class.java)?.filterNotNull().orEmpty()
+            pickPreviewSize(sizes, viewWidth, viewHeight)
+        }.getOrNull() ?: Size(640, 480)
+
+        activeCameraSize = chosenSize
+        activeCameraFront = target.isFront
+        activeCameraOrientation = target.sensorOrientation
+        surfaceTexture.setDefaultBufferSize(chosenSize.width, chosenSize.height)
+        post { applyPreviewTransform(viewWidth, viewHeight) }
+
+        val stateCallback = object : CameraDevice.StateCallback() {
+            override fun onOpened(camera: CameraDevice) {
+                if (gen != previewGeneration || !previewActive) {
+                    runCatching { camera.close() }
+                    return
+                }
+                cameraDevice = camera
+                val surface = Surface(surfaceTexture)
+                previewSurface = surface
+                runCatching {
+                    val reqBuilder = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                        addTarget(surface)
+                        set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                    }
+                    @Suppress("DEPRECATION")
+                    camera.createCaptureSession(
+                        listOf(surface),
+                        object : CameraCaptureSession.StateCallback() {
+                            override fun onConfigured(session: CameraCaptureSession) {
+                                if (gen != previewGeneration || !previewActive || cameraDevice !== camera) {
+                                    runCatching { session.close() }
+                                    return
+                                }
+                                captureSession = session
+                                runCatching {
+                                    session.setRepeatingRequest(reqBuilder.build(), null, handler)
+                                    post {
+                                        if (gen == previewGeneration && previewActive) {
+                                            previewPlaceholder.visibility = GONE
+                                        }
+                                    }
+                                }.onFailure {
+                                    post {
+                                        if (gen == previewGeneration) {
+                                            showPreviewError(act.getString(R.string.voice_settings_preview_failed))
+                                        }
+                                    }
+                                }
+                            }
+
+                            override fun onConfigureFailed(session: CameraCaptureSession) {
+                                post {
+                                    if (gen == previewGeneration) {
+                                        showPreviewError(act.getString(R.string.voice_settings_preview_failed))
+                                    }
+                                }
+                            }
+                        },
+                        handler,
+                    )
+                }.onFailure {
+                    post {
+                        if (gen == previewGeneration) {
+                            showPreviewError(act.getString(R.string.voice_settings_preview_failed))
+                        }
+                    }
+                }
+            }
+
+            override fun onDisconnected(camera: CameraDevice) {
+                runCatching { camera.close() }
+                post {
+                    if (gen == previewGeneration && previewActive) {
+                        stopCameraPreview()
+                    }
+                }
+            }
+
+            override fun onError(camera: CameraDevice, error: Int) {
+                runCatching { camera.close() }
+                val msg = if (error == ERROR_CAMERA_IN_USE || error == ERROR_MAX_CAMERAS_IN_USE) {
+                    act.getString(R.string.voice_settings_preview_in_use)
+                } else {
+                    act.getString(R.string.voice_settings_preview_failed)
+                }
+                post {
+                    if (gen == previewGeneration) {
+                        showPreviewError(msg)
+                    }
+                }
+            }
+        }
+
+        runCatching {
+            manager.openCamera(camId, stateCallback, handler)
+        }.onFailure { err ->
+            val msg = if (err is SecurityException) {
+                cameraPermBanner.visibility = VISIBLE
+                act.getString(R.string.voice_settings_camera_denied_title)
+            } else {
+                act.getString(R.string.voice_settings_preview_failed)
+            }
+            showPreviewError(msg)
+        }
+    }
+
+    private fun showPreviewError(message: String) {
+        previewActive = false
+        stopCameraHardwareOnly()
+        previewTexture.visibility = GONE
+        previewPlaceholder.text = message
+        previewPlaceholder.setTextColor(C_ERR)
+        previewPlaceholder.visibility = VISIBLE
+        previewToggleBtn.text = act.getString(R.string.voice_settings_preview_start)
+        previewToggleBtn.background = box(C_ACTIVE, 12, C_ACCENT)
+    }
+
+    private fun pickPreviewSize(sizes: List<Size>, viewWidth: Int, viewHeight: Int): Size {
+        if (sizes.isEmpty()) return Size(640, 480)
+        val candidates = sizes.filter { it.width <= 1280 && it.height <= 960 }.ifEmpty { sizes }
+        val targetW = viewWidth.coerceAtLeast(320)
+        val targetH = viewHeight.coerceAtLeast(180)
+        val targetRatio = max(targetW, targetH).toFloat() / min(targetW, targetH).toFloat()
+        return candidates.minByOrNull { s ->
+            val ratio = max(s.width, s.height).toFloat() / min(s.width, s.height).coerceAtLeast(1).toFloat()
+            val ratioPenalty = abs(ratio - targetRatio) * 1000f
+            val sizePenalty = abs(max(s.width, s.height) - 720)
+            ratioPenalty + sizePenalty
+        } ?: candidates.first()
+    }
+
+    private fun applyPreviewTransform(viewWidth: Int, viewHeight: Int) {
+        val size = activeCameraSize ?: return
+        if (viewWidth <= 0 || viewHeight <= 0) return
+        val rotation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            act.display?.rotation ?: Surface.ROTATION_0
+        } else {
+            @Suppress("DEPRECATION")
+            act.windowManager.defaultDisplay.rotation
+        }
+        val matrix = Matrix()
+        val cx = viewWidth / 2f
+        val cy = viewHeight / 2f
+
+        val rotated = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270
+        val bufferW = if (rotated) size.width.toFloat() else size.height.toFloat()
+        val bufferH = if (rotated) size.height.toFloat() else size.width.toFloat()
+        val scale = max(viewWidth / bufferW, viewHeight / bufferH)
+        val sx = (bufferW * scale) / viewWidth
+        val sy = (bufferH * scale) / viewHeight
+        matrix.setScale(sx, sy, cx, cy)
+
+        if (rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270) {
+            val angle = 90f * (rotation - 2)
+            matrix.postRotate(angle, cx, cy)
+        } else if (rotation == Surface.ROTATION_180) {
+            matrix.postRotate(180f, cx, cy)
+        }
+        if (activeCameraFront) {
+            matrix.postScale(-1f, 1f, cx, cy)
+        }
+        previewTexture.setTransform(matrix)
+    }
+
     private fun renderVoiceState(state: VoiceUiState) {
         val connected = state.phase == VoicePhase.CONNECTED || state.phase == VoicePhase.RECONNECTING
         meterHint.text = when {
-            !connected -> "음성 채널에 참가하면 입력 레벨 미터가 활성화돼요."
-            state.muted -> "현재 음소거 상태예요. 음소거를 해제하면 입력 레벨이 표시돼요."
-            else -> "실시간 마이크 입력 레벨을 표시하고 있어요."
+            !connected -> act.getString(R.string.voice_settings_meter_idle)
+            state.muted -> act.getString(R.string.voice_settings_meter_muted)
+            else -> act.getString(R.string.voice_settings_meter_live)
         }
         val activeName = state.activeOutputDeviceName?.takeIf { connected && it.isNotBlank() }
         activeOutputView.visibility = if (activeName != null) VISIBLE else GONE
-        if (activeName != null) activeOutputView.text = "현재 사용 중: $activeName"
+        if (activeName != null) activeOutputView.text = act.getString(R.string.voice_settings_currently_using, activeName)
     }
 
     private fun renderMicLevel(level: Float) {
@@ -237,16 +813,23 @@ internal class VoiceSettingsView(
 
     private fun renderRoutePills(selectedRoute: String) = routeButtons.forEach { (key, v) ->
         val on = key == selectedRoute
+        val label = routeLabel(key)
         v.isSelected = on
-        v.contentDescription = if (on) "${ROUTE_LABELS[key]}, 선택됨" else ROUTE_LABELS[key]
+        v.contentDescription = if (on) act.getString(R.string.common_selected_a11y, label) else label
         v.background = box(if (on) C_ACTIVE else C_CARD, 12, if (on) C_SOFT else C_BORDER)
         v.setTextColor(if (on) C_TEXT else C_MUTED)
+    }
+
+    private fun routeLabel(key: String): String = when (key) {
+        AppSettingsStore.ROUTE_SPEAKER -> act.getString(R.string.voice_settings_route_speaker)
+        AppSettingsStore.ROUTE_EARPIECE -> act.getString(R.string.voice_settings_route_earpiece)
+        else -> act.getString(R.string.voice_settings_route_auto)
     }
 
     private fun playTestTone() {
         val vol = store.load().outputVolumePercent
         if (vol <= 0) {
-            Toast.makeText(act, "출력 음량이 0%로 설정되어 있어요.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(act, act.getString(R.string.voice_settings_output_zero), Toast.LENGTH_SHORT).show()
             return
         }
         testToneJob?.cancel()
@@ -370,14 +953,15 @@ internal class VoiceSettingsView(
 
     private companion object {
         const val METER_BAR_COUNT = 20
+        val C_VIDEO_BG = Color.parseColor("#0B0B10")
         val C_CARD = 0xFF1A1A23.toInt(); val C_SURF = 0xFF252530.toInt(); val C_BORDER = 0xFF343440.toInt()
         val C_ACCENT = 0xFF7C6CF6.toInt(); val C_SOFT = 0xFFC4B5FD.toInt(); val C_ACTIVE = 0xFF3B3165.toInt()
-        val C_SPEAKING = 0xFF34D399.toInt()
+        val C_SPEAKING = 0xFF34D399.toInt(); val C_DANGER = 0xFFC93B4B.toInt(); val C_ERR = 0xFFFDA4AF.toInt()
         val C_TEXT = 0xFFEFEFEF.toInt(); val C_MUTED = 0xFFA0A0AA.toInt()
-        val ROUTE_LABELS = linkedMapOf(
-            AppSettingsStore.ROUTE_AUTO to "자동",
-            AppSettingsStore.ROUTE_SPEAKER to "스피커폰",
-            AppSettingsStore.ROUTE_EARPIECE to "수화기",
+        val ROUTE_KEYS = listOf(
+            AppSettingsStore.ROUTE_AUTO,
+            AppSettingsStore.ROUTE_SPEAKER,
+            AppSettingsStore.ROUTE_EARPIECE,
         )
     }
 }

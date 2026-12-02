@@ -53,7 +53,7 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
       - name: Sign Firebase validation APK
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/android-startup-fix'
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/android-settings-parity'
         working-directory: android
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -76,7 +76,7 @@ jobs:
           "$signer" verify signed/backspace-firebase-preview.apk
       - name: Upload signed Firebase validation APK
         id: signed_upload
-        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/android-startup-fix'
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/android-settings-parity'
         uses: actions/upload-artifact@v4
         with:
           name: backspace-firebase-validation-apk
@@ -84,7 +84,7 @@ jobs:
           if-no-files-found: error
 
   publish-android:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/android-startup-fix'
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/android-settings-parity'
     needs: build-debug
     runs-on: ubuntu-latest
     permissions:
@@ -95,11 +95,11 @@ jobs:
           artifact-ids: ${{ needs.build-debug.outputs.signed_id }}
           path: signed
           merge-multiple: true
-      - name: Publish signed 0.1.22 APK
+      - name: Publish signed 0.1.23 APK
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          mv signed/backspace-firebase-preview.apk signed/backspace-android-23.apk
-          gh release upload android-latest signed/backspace-android-23.apk
+          mv signed/backspace-firebase-preview.apk signed/backspace-android-24.apk
+          gh release upload android-latest signed/backspace-android-24.apk

@@ -19,9 +19,9 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.backspace.mobile.data.AppSettingsStore
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
 
 internal class ChatNotificationDialog(
     private val context: Context,
@@ -97,20 +97,20 @@ internal class ChatNotificationDialog(
         }
 
         val eyebrowText = when (kind) {
-            Kind.DM -> "BACKSPACE · DM 알림"
-            Kind.GROUP_DM -> "BACKSPACE · 그룹 메시지 알림"
-            Kind.TEXT_CHANNEL -> "BACKSPACE · 채널 알림"
-            Kind.VOICE_CHANNEL -> "BACKSPACE · 음성 채널 알림"
+            Kind.DM -> context.getString(R.string.notif_eyebrow_dm)
+            Kind.GROUP_DM -> context.getString(R.string.notif_eyebrow_group_dm)
+            Kind.TEXT_CHANNEL -> context.getString(R.string.notif_eyebrow_text_channel)
+            Kind.VOICE_CHANNEL -> context.getString(R.string.notif_eyebrow_voice_channel)
         }
         val headingText = when (kind) {
-            Kind.TEXT_CHANNEL -> "# ${targetName.trim().ifEmpty { "채널" }}"
-            else -> targetName.trim().ifEmpty { "대화" }
+            Kind.TEXT_CHANNEL -> "# ${targetName.trim().ifEmpty { context.getString(R.string.notif_default_channel) }}"
+            else -> targetName.trim().ifEmpty { context.getString(R.string.notif_default_conversation) }
         }
         val subtitleText = when (kind) {
-            Kind.DM -> "이 1:1 대화의 푸시 알림 수신 방식을 설정하세요."
-            Kind.GROUP_DM -> "이 그룹 메시지의 푸시 알림 수신 방식을 설정하세요."
-            Kind.TEXT_CHANNEL -> "이 채널의 알림 수준과 음소거 상태를 설정하세요."
-            Kind.VOICE_CHANNEL -> "이 음성 채널 채팅의 알림 수준과 음소거 상태를 설정하세요."
+            Kind.DM -> context.getString(R.string.notif_subtitle_dm)
+            Kind.GROUP_DM -> context.getString(R.string.notif_subtitle_group_dm)
+            Kind.TEXT_CHANNEL -> context.getString(R.string.notif_subtitle_text_channel)
+            Kind.VOICE_CHANNEL -> context.getString(R.string.notif_subtitle_voice_channel)
         }
 
         val headerRow = LinearLayout(context).apply {
@@ -127,10 +127,10 @@ internal class ChatNotificationDialog(
             orientation = LinearLayout.VERTICAL
             background = box(C_ERR_BG, 12f, C_ERR_BORDER, 1f)
             setPadding(dp(12), dp(10), dp(12), dp(10))
-            val untilSuffix = initialSpaceMutedUntil?.let { " (${formatUntil(it)}까지)" }.orEmpty()
-            addView(label("상위 스페이스 전체가 음소거되어 있어 알림이 울리지 않아요$untilSuffix.", C_ERR_FG, 12.5f, false))
+            val untilSuffix = initialSpaceMutedUntil?.let { context.getString(R.string.notif_until_suffix, formatUntil(it)) }.orEmpty()
+            addView(label(context.getString(R.string.notif_space_muted_notice, untilSuffix), C_ERR_FG, 12.5f, false))
             if (canUnmuteSpace) {
-                setupBtn(unmuteSpaceBtn, "스페이스 음소거 해제", C_SELECTED_TEXT, C_ACTIVE, C_ACCENT) {
+                setupBtn(unmuteSpaceBtn, context.getString(R.string.notif_unmute_space), C_SELECTED_TEXT, C_ACTIVE, C_ACCENT) {
                     if (!busy) {
                         clearError()
                         onUnmuteSpace?.invoke()
@@ -144,14 +144,14 @@ internal class ChatNotificationDialog(
 
         val optionsHost = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         if (isDmLike) {
-            val dmDesc = if (kind == Kind.GROUP_DM) "이 그룹 메시지의 모든 새 메시지 알림 받기" else "이 대화의 모든 새 메시지 알림 받기"
-            optionsHost.addView(label("알림 상태", C_MUTED, 12f, true), lp(14))
+            val dmDesc = context.getString(if (kind == Kind.GROUP_DM) R.string.notif_group_dm_enable_desc else R.string.notif_dm_enable_desc)
+            optionsHost.addView(label(context.getString(R.string.notif_dm_state_label), C_MUTED, 12f, true), lp(14))
             val dmOptions = listOf(
-                OptionSpec(null, "알림 켜기", dmDesc),
-                OptionSpec("1h", "1시간 동안 음소거", "1시간 후 자동으로 알림이 다시 켜져요"),
-                OptionSpec("8h", "8시간 동안 음소거", "8시간 후 자동으로 알림이 다시 켜져요"),
-                OptionSpec("24h", "24시간 동안 음소거", "24시간 후 자동으로 알림이 다시 켜져요"),
-                OptionSpec("indefinite", "직접 켤 때까지 음소거", "다시 켤 때까지 알림을 받지 않아요"),
+                OptionSpec(null, context.getString(R.string.notif_dm_enable_title), dmDesc),
+                OptionSpec("1h", context.getString(R.string.notif_mute_1h_title), context.getString(R.string.notif_mute_1h_desc)),
+                OptionSpec("8h", context.getString(R.string.notif_mute_8h_title), context.getString(R.string.notif_mute_8h_desc)),
+                OptionSpec("24h", context.getString(R.string.notif_mute_24h_title), context.getString(R.string.notif_mute_24h_desc)),
+                OptionSpec("indefinite", context.getString(R.string.notif_mute_indefinite_title), context.getString(R.string.notif_mute_indefinite_desc)),
             )
             dmOptions.forEachIndexed { idx, spec ->
                 val row = buildRadioRow(spec.key, spec.title, spec.desc) {
@@ -166,12 +166,12 @@ internal class ChatNotificationDialog(
                 optionsHost.addView(row.card, lp(if (idx == 0) 8 else 7))
             }
         } else {
-            optionsHost.addView(label("알림 수준", C_MUTED, 12f, true), lp(14))
+            optionsHost.addView(label(context.getString(R.string.notif_level_label), C_MUTED, 12f, true), lp(14))
             val channelOptions = listOf(
-                OptionSpec(null, "스페이스 기본값 사용", "현재 스페이스 설정: ${levelLabel(spaceDefaultLevel)}"),
-                OptionSpec("all", "모든 메시지", "이 채널의 모든 새 메시지 알림 받기"),
-                OptionSpec("mentions", "멘션만", "@멘션이 포함된 메시지만 알림 받기"),
-                OptionSpec("nothing", "알림 없음", "멘션을 포함해 이 채널 알림 받지 않기"),
+                OptionSpec(null, context.getString(R.string.notif_level_default_title), context.getString(R.string.notif_level_default_desc, levelLabel(spaceDefaultLevel))),
+                OptionSpec("all", context.getString(R.string.notif_level_all_title), context.getString(R.string.notif_level_all_desc)),
+                OptionSpec("mentions", context.getString(R.string.notif_level_mentions_title), context.getString(R.string.notif_level_mentions_desc)),
+                OptionSpec("nothing", context.getString(R.string.notif_level_nothing_title), context.getString(R.string.notif_level_nothing_desc)),
             )
             channelOptions.forEachIndexed { idx, spec ->
                 val row = buildRadioRow(spec.key, spec.title, spec.desc) {
@@ -189,14 +189,14 @@ internal class ChatNotificationDialog(
                 optionsHost.addView(row.card, lp(if (idx == 0) 8 else 7))
             }
 
-            optionsHost.addView(label("채널 음소거", C_MUTED, 12f, true), lp(14))
+            optionsHost.addView(label(context.getString(R.string.notif_channel_mute_label), C_MUTED, 12f, true), lp(14))
             val muteRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 background = box(C_INPUT, 12f, C_STROKE, 1f)
                 setPadding(dp(4), dp(4), dp(4), dp(4))
             }
-            MUTE_CHIPS.forEachIndexed { idx, (key, labelText) ->
-                val chip = label(labelText, C_MUTED, 12f, true).apply {
+            MUTE_CHIPS.forEachIndexed { idx, (key, labelRes) ->
+                val chip = label(context.getString(labelRes), C_MUTED, 12f, true).apply {
                     gravity = Gravity.CENTER
                     minHeight = dp(38)
                     maxLines = 1
@@ -225,8 +225,8 @@ internal class ChatNotificationDialog(
             optionsHost.addView(muteRow, lp(8))
         }
 
-        setupBtn(cancelBtn, "취소", C_TEXT_SOFT, C_SURFACE, C_STROKE) { if (!busy) dismiss() }
-        setupBtn(saveBtn, "저장", Color.WHITE, C_ACCENT, C_ACCENT_STROKE) { submit() }
+        setupBtn(cancelBtn, context.getString(R.string.common_cancel), C_TEXT_SOFT, C_SURFACE, C_STROKE) { if (!busy) dismiss() }
+        setupBtn(saveBtn, context.getString(R.string.common_save), Color.WHITE, C_ACCENT, C_ACCENT_STROKE) { submit() }
         val actions = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(cancelBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(10) })
@@ -318,7 +318,7 @@ internal class ChatNotificationDialog(
         val showTimed = selectedMute == KEEP_TIMED && initialMutedUntil != null
         timedBanner.visibility = if (showTimed) View.VISIBLE else View.GONE
         if (showTimed) {
-            initialMutedUntil?.let { timedBanner.text = "현재 ${formatUntil(it)}까지 음소거 상태입니다." }
+            initialMutedUntil?.let { timedBanner.text = context.getString(R.string.notif_timed_banner, formatUntil(it)) }
         }
         if (!isDmLike) {
             spaceMutedCard.visibility = if (spaceMuted) View.VISIBLE else View.GONE
@@ -342,7 +342,11 @@ internal class ChatNotificationDialog(
             row.descView.setTextColor(if (selected) C_LAVENDER else C_MUTED)
             row.ring.background = oval(if (selected) C_PURPLE_WELL else C_INPUT, if (selected) C_LAVENDER else C_STROKE, 1.5f)
             row.dot.visibility = if (selected) View.VISIBLE else View.INVISIBLE
-            row.card.contentDescription = "${row.titleView.text}, ${row.descView.text}${if (selected) ", 선택됨" else ""}"
+            row.card.contentDescription = context.getString(
+                if (selected) R.string.notif_radio_a11y_selected else R.string.notif_radio_a11y,
+                row.titleView.text,
+                row.descView.text,
+            )
         }
 
         muteChips.forEach { (key, chip) ->
@@ -357,34 +361,37 @@ internal class ChatNotificationDialog(
                 1f,
             )
             chip.setTextColor(if (selected) C_SELECTED_TEXT else C_MUTED)
-            chip.contentDescription = "채널 음소거 ${chip.text}${if (selected) ", 선택됨" else ""}"
+            chip.contentDescription = context.getString(
+                if (selected) R.string.notif_chip_a11y_selected else R.string.notif_chip_a11y,
+                chip.text,
+            )
         }
 
         cancelBtn.isEnabled = !busy
         cancelBtn.alpha = if (busy) 0.55f else 1f
         saveBtn.isEnabled = !busy
         saveBtn.alpha = if (busy) 0.6f else 1f
-        saveBtn.text = if (busy) "저장 중..." else "저장"
+        saveBtn.text = context.getString(if (busy) R.string.common_saving else R.string.common_save)
     }
 
     private fun resolveStatusBadge(): BadgeStyle {
         if (isDmLike) {
             return when (selectedMute) {
-                null -> BadgeStyle("알림 켜짐", C_ACTIVE, C_LAVENDER, C_ACCENT)
-                "1h" -> BadgeStyle("1시간 음소거", C_ERR_BG, C_ERR_FG, C_ERR_BORDER)
-                "8h" -> BadgeStyle("8시간 음소거", C_ERR_BG, C_ERR_FG, C_ERR_BORDER)
-                "24h" -> BadgeStyle("24시간 음소거", C_ERR_BG, C_ERR_FG, C_ERR_BORDER)
-                KEEP_TIMED -> BadgeStyle("일시 음소거", C_ERR_BG, C_ERR_FG, C_ERR_BORDER)
-                else -> BadgeStyle("알림 꺼짐", C_ERR_BG, C_ERR_FG, C_ERR_BORDER)
+                null -> BadgeStyle(context.getString(R.string.notif_badge_on), C_ACTIVE, C_LAVENDER, C_ACCENT)
+                "1h" -> BadgeStyle(context.getString(R.string.notif_badge_1h), C_ERR_BG, C_ERR_FG, C_ERR_BORDER)
+                "8h" -> BadgeStyle(context.getString(R.string.notif_badge_8h), C_ERR_BG, C_ERR_FG, C_ERR_BORDER)
+                "24h" -> BadgeStyle(context.getString(R.string.notif_badge_24h), C_ERR_BG, C_ERR_FG, C_ERR_BORDER)
+                KEEP_TIMED -> BadgeStyle(context.getString(R.string.notif_badge_timed), C_ERR_BG, C_ERR_FG, C_ERR_BORDER)
+                else -> BadgeStyle(context.getString(R.string.notif_badge_off), C_ERR_BG, C_ERR_FG, C_ERR_BORDER)
             }
         }
         val effective = selectedLevel ?: spaceDefaultLevel
         return when {
-            spaceMuted -> BadgeStyle("스페이스 음소거", C_ERR_BG, C_ERR_FG, C_ERR_BORDER)
+            spaceMuted -> BadgeStyle(context.getString(R.string.notif_badge_space_muted), C_ERR_BG, C_ERR_FG, C_ERR_BORDER)
             selectedMute != null -> BadgeStyle(muteBadgeLabel(selectedMute), C_ERR_BG, C_ERR_FG, C_ERR_BORDER)
-            effective == "nothing" -> BadgeStyle("알림 없음", C_ERR_BG, C_ERR_FG, C_ERR_BORDER)
-            effective == "all" -> BadgeStyle("모든 알림", C_ACTIVE, C_LAVENDER, C_ACCENT)
-            else -> BadgeStyle("멘션만", C_SURFACE, C_LAVENDER, C_PURPLE_BORDER)
+            effective == "nothing" -> BadgeStyle(context.getString(R.string.notif_level_nothing_title), C_ERR_BG, C_ERR_FG, C_ERR_BORDER)
+            effective == "all" -> BadgeStyle(context.getString(R.string.notif_badge_all), C_ACTIVE, C_LAVENDER, C_ACCENT)
+            else -> BadgeStyle(context.getString(R.string.notif_level_mentions_title), C_SURFACE, C_LAVENDER, C_PURPLE_BORDER)
         }
     }
 
@@ -472,30 +479,30 @@ internal class ChatNotificationDialog(
     private fun dpF(v: Float) = v * density
 
     private fun formatUntil(epochMs: Long): String =
-        SimpleDateFormat("M월 d일 HH:mm", Locale.KOREA).format(Date(epochMs))
+        SimpleDateFormat(context.getString(R.string.notif_until_format), AppSettingsStore.currentLocale(context)).format(Date(epochMs))
 
     private fun levelLabel(level: String): String = when (level) {
-        "all" -> "모든 메시지"
-        "nothing" -> "알림 없음"
-        else -> "멘션만"
+        "all" -> context.getString(R.string.notif_level_all_title)
+        "nothing" -> context.getString(R.string.notif_level_nothing_title)
+        else -> context.getString(R.string.notif_level_mentions_title)
     }
 
     private fun muteBadgeLabel(mute: String?): String = when (mute) {
-        "1h" -> "1시간 음소거"
-        "8h" -> "8시간 음소거"
-        "24h" -> "24시간 음소거"
-        KEEP_TIMED -> "일시 음소거"
-        else -> "알림 꺼짐"
+        "1h" -> context.getString(R.string.notif_badge_1h)
+        "8h" -> context.getString(R.string.notif_badge_8h)
+        "24h" -> context.getString(R.string.notif_badge_24h)
+        KEEP_TIMED -> context.getString(R.string.notif_badge_timed)
+        else -> context.getString(R.string.notif_badge_off)
     }
 
     private companion object {
         const val KEEP_TIMED = "__keep_timed__"
-        val MUTE_CHIPS = listOf<Pair<String?, String>>(
-            null to "해제",
-            "1h" to "1시간",
-            "8h" to "8시간",
-            "24h" to "24시간",
-            "indefinite" to "계속",
+        val MUTE_CHIPS = listOf<Pair<String?, Int>>(
+            null to R.string.notif_chip_off,
+            "1h" to R.string.notif_chip_1h,
+            "8h" to R.string.notif_chip_8h,
+            "24h" to R.string.notif_chip_24h,
+            "indefinite" to R.string.notif_chip_forever,
         )
         val C_CARD = 0xFF1A1A23.toInt()
         val C_CARD_BORDER = 0xFF35304A.toInt()

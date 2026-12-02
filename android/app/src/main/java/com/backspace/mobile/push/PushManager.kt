@@ -10,9 +10,11 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.backspace.mobile.AppStrings
 import com.backspace.mobile.BuildConfig
 import com.backspace.mobile.MainActivity
 import com.backspace.mobile.R
+import com.backspace.mobile.data.AppSettingsStore
 import com.backspace.mobile.data.PushNotificationTarget
 import com.backspace.mobile.data.SessionStore
 import com.backspace.mobile.net.BackspaceApi
@@ -101,14 +103,14 @@ internal object PushManager {
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val locCtx = AppSettingsStore.localizedContext(context)
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        if (manager.getNotificationChannel(CHANNEL_ID) != null) return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "메시지 알림",
+            locCtx.getString(R.string.push_channel_name),
             NotificationManager.IMPORTANCE_HIGH,
         ).apply {
-            description = "DM, 그룹 메시지 및 채널 알림"
+            description = locCtx.getString(R.string.push_channel_desc)
             enableVibration(true)
             lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
         }
@@ -203,6 +205,7 @@ internal object PushManager {
     fun handleRemoteMessage(context: Context, data: Map<String, String>) {
         if (data["type"] != "message") return
         val appContext = context.applicationContext
+        AppStrings.init(appContext)
         if (SessionStore(appContext).load() == null) return
 
         val conversationType = data["conversationType"]?.trim().orEmpty()
@@ -218,6 +221,7 @@ internal object PushManager {
         }
 
         ensureChannel(appContext)
+        val locCtx = AppSettingsStore.localizedContext(appContext)
         val spaceId = data["spaceId"]?.trim()?.takeIf { it.isNotEmpty() }
         val senderName = data["senderName"]?.trim().orEmpty()
         val conversationName = data["conversationName"]?.trim().orEmpty()
@@ -225,19 +229,19 @@ internal object PushManager {
         val isMention = data["isMention"] == "true"
 
         val title = when (conversationType) {
-            "dm" -> senderName.ifBlank { "다이렉트 메시지" }
-            "group_dm" -> conversationName.ifBlank { "그룹 메시지" }
+            "dm" -> senderName.ifBlank { locCtx.getString(R.string.common_dm) }
+            "group_dm" -> conversationName.ifBlank { locCtx.getString(R.string.common_group_dm) }
             "voice_channel" -> {
-                val base = conversationName.ifBlank { "음성 채널" }
-                if (spaceName.isNotBlank()) "$spaceName · $base (음성 채팅)" else "$base · 음성 채팅"
+                val base = conversationName.ifBlank { locCtx.getString(R.string.voice_channel_default) }
+                if (spaceName.isNotBlank()) locCtx.getString(R.string.push_voice_chat_space, spaceName, base) else locCtx.getString(R.string.push_voice_chat_plain, base)
             }
             else -> {
-                val base = conversationName.ifBlank { "채널" }
+                val base = conversationName.ifBlank { locCtx.getString(R.string.notif_default_channel) }
                 if (spaceName.isNotBlank()) "$spaceName · #$base" else "#$base"
             }
         }
         // Privacy default: never display message previews in notifications.
-        val body = if (isMention) "멘션이 도착했습니다" else "새 메시지가 도착했습니다"
+        val body = locCtx.getString(if (isMention) R.string.push_body_mention else R.string.push_body_message)
 
         val openIntent = Intent(appContext, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -256,8 +260,8 @@ internal object PushManager {
 
         val publicFallback = NotificationCompat.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_chat_nav)
-            .setContentTitle("Backspace")
-            .setContentText("새 메시지가 도착했습니다")
+            .setContentTitle(locCtx.getString(R.string.app_name))
+            .setContentText(locCtx.getString(R.string.push_body_message))
             .build()
 
         val notification = NotificationCompat.Builder(appContext, CHANNEL_ID)

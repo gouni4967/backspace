@@ -18,6 +18,7 @@ import android.text.style.ClickableSpan
 import android.view.View
 import android.widget.TextView
 import android.widget.Toast
+import com.backspace.mobile.data.AppSettingsStore
 import java.util.UUID
 import java.util.regex.Pattern
 import okhttp3.HttpUrl
@@ -84,9 +85,10 @@ fun enqueueChatAttachment(
     filename: String,
     title: String,
 ) {
+    val locCtx = AppSettingsStore.localizedContext(context)
     val baseUrl = parseTrustedHttpsBaseUrl(serverUrl)
     if (baseUrl == null || !isSafeUploadFilename(filename)) {
-        showToast(context, "다운로드할 수 없는 파일입니다.")
+        showToast(locCtx, locCtx.getString(R.string.chat_attachment_invalid))
         return
     }
 
@@ -104,25 +106,25 @@ fun enqueueChatAttachment(
         downloadUrl.port != baseUrl.port ||
         downloadUrl.pathSegments != listOf("api", "uploads", filename)
     ) {
-        showToast(context, "다운로드할 수 없는 파일입니다.")
+        showToast(locCtx, locCtx.getString(R.string.chat_attachment_invalid))
         return
     }
 
     val downloadManager = context.getSystemService(DownloadManager::class.java)
     if (downloadManager == null) {
-        showToast(context, "다운로드 관리자를 사용할 수 없습니다.")
+        showToast(locCtx, locCtx.getString(R.string.chat_download_manager_unavailable))
         return
     }
 
     val displayTitle = sanitizeFileName(title)
         .ifEmpty { sanitizeFileName(filename) }
-        .ifEmpty { "첨부파일" }
+        .ifEmpty { locCtx.getString(R.string.chat_attachment_default_name) }
     val destinationName = buildUniqueDestinationName(title, filename)
 
     try {
         val request = DownloadManager.Request(Uri.parse(downloadUrl.toString()))
         .setTitle(displayTitle)
-        .setDescription("첨부파일 다운로드")
+        .setDescription(locCtx.getString(R.string.chat_attachment_download_desc))
         .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
         .setAllowedOverMetered(true)
         .setAllowedOverRoaming(true)
@@ -133,20 +135,21 @@ fun enqueueChatAttachment(
             request.setDestinationInExternalFilesDir(context, Environment.DIRECTORY_DOWNLOADS, destinationName)
         }
         downloadManager.enqueue(request)
-        showToast(context, "다운로드를 시작했습니다.")
+        showToast(locCtx, locCtx.getString(R.string.chat_download_started))
     } catch (_: SecurityException) {
-        showToast(context, "저장소 권한이 없어 다운로드할 수 없습니다.")
+        showToast(locCtx, locCtx.getString(R.string.chat_download_storage_denied))
     } catch (_: IllegalArgumentException) {
-        showToast(context, "다운로드를 시작할 수 없습니다.")
+        showToast(locCtx, locCtx.getString(R.string.chat_download_start_failed))
     } catch (_: IllegalStateException) {
-        showToast(context, "다운로드 관리자를 사용할 수 없습니다.")
+        showToast(locCtx, locCtx.getString(R.string.chat_download_manager_unavailable))
     }
 }
 
 fun openChatWebLink(context: Context, url: String) {
+    val locCtx = AppSettingsStore.localizedContext(context)
     val safeUrl = parseSafeHttpUrl(url)
     if (safeUrl == null) {
-        showToast(context, "열 수 없는 링크입니다.")
+        showToast(locCtx, locCtx.getString(R.string.chat_link_invalid))
         return
     }
 
@@ -162,9 +165,9 @@ fun openChatWebLink(context: Context, url: String) {
     try {
         context.startActivity(viewIntent)
     } catch (_: ActivityNotFoundException) {
-        showToast(context, "링크를 열 수 있는 앱이 없습니다.")
+        showToast(locCtx, locCtx.getString(R.string.chat_link_no_app))
     } catch (_: SecurityException) {
-        showToast(context, "링크를 열 수 없습니다.")
+        showToast(locCtx, locCtx.getString(R.string.chat_link_open_failed))
     }
 }
 

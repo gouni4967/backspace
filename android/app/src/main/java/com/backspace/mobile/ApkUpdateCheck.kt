@@ -200,15 +200,12 @@ object ApkUpdateCheck {
         if (activeDialog?.get()?.isShowing == true) return
 
         val dialog = AlertDialog.Builder(activity)
-            .setTitle("새 버전 업데이트")
-            .setMessage(
-                "새 버전(빌드 ${update.versionCode}, 현재 $currentVersionCode)이 출시되었습니다.\n" +
-                    "브라우저에서 APK를 다운로드해 업데이트하시겠습니까?",
-            )
-            .setPositiveButton("설치") { _, _ ->
+            .setTitle(activity.getString(R.string.apk_update_title))
+            .setMessage(activity.getString(R.string.apk_update_message, update.versionCode, currentVersionCode))
+            .setPositiveButton(activity.getString(R.string.apk_update_install)) { _, _ ->
                 ApkInstaller.install(activity, update.downloadUrl, update.versionCode)
             }
-            .setNegativeButton("나중에") { _, _ ->
+            .setNegativeButton(activity.getString(R.string.apk_update_later)) { _, _ ->
                 dismissedVersionCode = update.versionCode
             }
             .setCancelable(true)

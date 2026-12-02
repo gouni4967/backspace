@@ -28,24 +28,24 @@ internal fun groupChannels(cats: List<CategoryItem>, chs: List<ChannelItem>) = b
     cats.sortedBy { it.position }.forEach { c -> chs.filter { it.categoryId == c.id }.sortedBy { it.position }.takeIf { it.isNotEmpty() }?.let { add(c to null); it.forEach { ch -> add(null to ch) } } }
 }
 internal fun showChannelEmpty(ctx: Context, list: LinearLayout, loading: Boolean, err: String?, empty: Boolean, retry: () -> Unit): Boolean {
-    val m = when { loading && empty -> "채널을 불러오는 중입니다..."; err != null && empty -> err; empty -> "표시할 채널이 없습니다"; else -> null } ?: return false
+    val m = when { loading && empty -> ctx.getString(R.string.nav_channel_loading_empty); err != null && empty -> err; empty -> ctx.getString(R.string.nav_channel_none); else -> null } ?: return false
     list.addView(ctx.label(m, 13f, C_MUTED).apply { setPadding(ctx.dp(6), ctx.dp(14), ctx.dp(6), ctx.dp(6)) })
-    if (err != null) list.addView(ctx.actionBtn("다시 시도", C_SURF, retry), LinearLayout.LayoutParams(-2, -2).apply { topMargin = ctx.dp(8) })
+    if (err != null) list.addView(ctx.actionBtn(ctx.getString(R.string.common_retry), C_SURF, retry), LinearLayout.LayoutParams(-2, -2).apply { topMargin = ctx.dp(8) })
     return true
 }
 internal fun buildTextChannelRow(ctx: Context, ch: ChannelItem, onOpen: () -> Unit): View {
-    val pillText = if (ch.can(ChannelItem.SEND)) "열기" else "읽기 전용"
+    val pillText = ctx.getString(if (ch.can(ChannelItem.SEND)) R.string.chat_open else R.string.chat_read_only_pill)
     val badge = ctx.label("#", 17f, C_LAVENDER, true).apply { gravity = Gravity.CENTER; background = ctx.box(C_SURF, 12, C_BORDER); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
     val col = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         addView(ctx.label(ch.name, 15f, C_TEXT).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL) })
-        addView(ctx.label(ch.topic ?: "텍스트 채널", 12f, C_MUTED).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ctx.dp(3) })
+        addView(ctx.label(ch.topic ?: ctx.getString(R.string.chat_text_channel), 12f, C_MUTED).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ctx.dp(3) })
     }
     val pill = ctx.label(pillText, 12f, 0xFFD8D8DE.toInt()).apply { background = ctx.box(C_SURF, 999, C_BORDER); setPadding(ctx.dp(10), ctx.dp(6), ctx.dp(10), ctx.dp(6)); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
     return LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; minimumHeight = ctx.dp(60); setPadding(ctx.dp(18), ctx.dp(10), ctx.dp(12), ctx.dp(10))
         background = RippleDrawable(android.content.res.ColorStateList.valueOf(0x2EC4B5FD), ctx.box(0xFF13131A.toInt(), 16, 0xFF343440.toInt()), ctx.box(Color.WHITE, 16))
-        isClickable = true; isFocusable = true; contentDescription = "${ch.name}, 텍스트 채널, $pillText"; setOnClickListener { onOpen() }
+        isClickable = true; isFocusable = true; contentDescription = ctx.getString(R.string.chat_text_channel_row_desc, ch.name, pillText); setOnClickListener { onOpen() }
         accessibilityDelegate = object : View.AccessibilityDelegate() { override fun onInitializeAccessibilityNodeInfo(h: View, i: android.view.accessibility.AccessibilityNodeInfo) { super.onInitializeAccessibilityNodeInfo(h, i); i.className = Button::class.java.name } }
         addView(badge, LinearLayout.LayoutParams(ctx.dp(38), ctx.dp(38))); addView(col, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ctx.dp(12); marginEnd = ctx.dp(10) }); addView(pill, LinearLayout.LayoutParams(-2, -2))
     }
@@ -65,8 +65,8 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
     private var channelNotifMuted = false; private var channelNotifMutedUntil: Long? = null
     private var spaceNotifMuted = false; private var spaceNotifMutedUntil: Long? = null
     private var notifDialog: ChatNotificationDialog? = null
-    private val fmt = java.text.SimpleDateFormat("HH:mm", Locale.KOREA)
-    private val dayFmt = java.text.SimpleDateFormat("yyyy년 M월 d일", Locale.KOREA)
+    private val fmt = java.text.SimpleDateFormat("HH:mm", AppSettingsStore.currentLocale(act))
+    private val dayFmt = java.text.SimpleDateFormat(act.getString(R.string.chat_date_format), AppSettingsStore.currentLocale(act))
     private val avatars = LinkedHashMap<String, kotlinx.coroutines.Deferred<android.graphics.Bitmap?>>()
     private val backCb = object : androidx.activity.OnBackPressedCallback(false) { override fun handleOnBackPressed() { close() } }
     private var dmProfile: HomeFriend? = null
@@ -81,19 +81,19 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         addView(avatarImage, android.widget.FrameLayout.LayoutParams(-1, -1))
     }
     private val title = act.label("", 21f, C_TEXT, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }; private val topic = act.label("", 12f, C_MUTED).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; visibility = GONE }
-    private val notifBtn = act.actionBtn("알림", C_SURF) { onNotificationButtonClick() }.apply {
+    private val notifBtn = act.actionBtn(act.getString(R.string.chat_notif_btn), C_SURF) { onNotificationButtonClick() }.apply {
         textSize = 12f
         setPadding(act.dp(10), act.dp(7), act.dp(10), act.dp(7))
     }
-    private val status = act.label("", 12f, C_MUTED).apply { setPadding(0, act.dp(4), 0, act.dp(4)); visibility = GONE }; private val readOnly = act.label("이 채널에서는 메시지를 보낼 수 없습니다", 12f, C_MUTED).apply { gravity = Gravity.CENTER; background = act.box(C_SURF, 10); setPadding(act.dp(12), act.dp(10), act.dp(12), act.dp(10)); visibility = GONE }
+    private val status = act.label("", 12f, C_MUTED).apply { setPadding(0, act.dp(4), 0, act.dp(4)); visibility = GONE }; private val readOnly = act.label(act.getString(R.string.chat_read_only_banner), 12f, C_MUTED).apply { gravity = Gravity.CENTER; background = act.box(C_SURF, 10); setPadding(act.dp(12), act.dp(10), act.dp(12), act.dp(10)); visibility = GONE }
     private val list = LinearLayout(act).apply { orientation = VERTICAL }; private val scroll = ScrollView(act).apply { addView(list, ViewGroup.LayoutParams(-1, -2)) }
     private val input = EditText(act).apply { textSize = 17f; setTextColor(C_TEXT); setHintTextColor(C_MUTED); background = act.box(C_INPUT, 12, C_BORDER); setPadding(act.dp(12), act.dp(10), act.dp(12), act.dp(10)); maxLines = 4 }
-    private val sendBtn = act.actionBtn("전송", C_ACCENT) { send() }.apply { setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD) }; private val composer = LinearLayout(act).apply { orientation = HORIZONTAL; gravity = Gravity.BOTTOM; addView(input, LayoutParams(0, -2, 1f)); addView(sendBtn, LayoutParams(-2, -2).apply { marginStart = act.dp(8) }) }
+    private val sendBtn = act.actionBtn(act.getString(R.string.chat_send), C_ACCENT) { send() }.apply { setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD) }; private val composer = LinearLayout(act).apply { orientation = HORIZONTAL; gravity = Gravity.BOTTOM; addView(input, LayoutParams(0, -2, 1f)); addView(sendBtn, LayoutParams(-2, -2).apply { marginStart = act.dp(8) }) }
     init {
         orientation = VERTICAL; background = act.box(0xFF1A1A23.toInt(), 22, 0xFF2D2940.toInt()); setPadding(act.dp(14), act.dp(14), act.dp(14), act.dp(6)); visibility = GONE
         act.onBackPressedDispatcher.addCallback(act, backCb)
         val top = LinearLayout(act).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            addView(act.actionBtn("←", C_SURF) { close() }.apply { background = act.box(C_SURF, 10, 0xFF3A3552.toInt()); contentDescription = "뒤로" }, LayoutParams(-2, -2))
+            addView(act.actionBtn("←", C_SURF) { close() }.apply { background = act.box(C_SURF, 10, 0xFF3A3552.toInt()); contentDescription = act.getString(R.string.common_back) }, LayoutParams(-2, -2))
             addView(avatarBadge, LayoutParams(act.dp(46), act.dp(46)).apply { marginStart = act.dp(8) })
             addView(LinearLayout(act).apply { orientation = VERTICAL; addView(title); addView(topic) }, LayoutParams(0, -2, 1f).apply { marginStart = act.dp(8); marginEnd = act.dp(8) })
             addView(notifBtn, LayoutParams(-2, -2))
@@ -151,11 +151,19 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         avatarRequest?.cancel()
         avatarImage.setImageDrawable(null)
         avatarImage.visibility = GONE
+        avatarBadge.background = if (profile != null) {
+            AvatarPalette.avatarDrawable(
+                AvatarPalette.resolve(id = profile.id, name = profile.name, avatarColor = profile.avatarColor),
+                act.dp(16).toFloat(),
+            )
+        } else {
+            act.box(0xFF3B3165.toInt(), 16)
+        }
         avatarInitial.text = when {
             profile != null -> profile.name.trim().take(2).ifBlank { "?" }
-            target.type == "dm" -> target.name.trim().take(2).ifBlank { "그룹" }
+            target.type == "dm" -> target.name.trim().take(2).ifBlank { act.getString(R.string.common_group_badge) }
             target.isText -> "#"
-            else -> "음성"
+            else -> act.getString(R.string.chat_voice_short)
         }
         val avatar = profile?.avatar ?: return
         avatarRequest = act.lifecycleScope.launch {
@@ -167,9 +175,9 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
     }
 
     private fun syncChrome(c: ChannelItem) {
-        title.text = if (c.type == "dm") c.name else if (c.isText) "# ${c.name}" else "${c.name} · 채팅"; topic.text = if (c.type == "dm") dmProfile?.bio.orEmpty() else c.topic.orEmpty(); topic.visibility = if (topic.text.isBlank()) GONE else VISIBLE; input.hint = "${c.name}에 메시지 입력"
+        title.text = if (c.type == "dm") c.name else if (c.isText) "# ${c.name}" else act.getString(R.string.chat_voice_chat_title, c.name); topic.text = if (c.type == "dm") dmProfile?.bio.orEmpty() else c.topic.orEmpty(); topic.visibility = if (topic.text.isBlank()) GONE else VISIBLE; input.hint = act.getString(R.string.chat_input_hint, c.name)
         val canSend = c.can(ChannelItem.SEND); composer.visibility = if (canSend) VISIBLE else GONE; readOnly.visibility = if (canSend) GONE else VISIBLE
-        sendBtn.isEnabled = !sending; sendBtn.text = if (sending) "전송 중" else "전송"
+        sendBtn.isEnabled = !sending; sendBtn.text = act.getString(if (sending) R.string.chat_sending else R.string.chat_send)
         renderNotificationButton()
     }
 
@@ -177,30 +185,30 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         val c = ch ?: return
         notifBtn.isEnabled = notifLoaded && !notifSaving
         if (!notifLoaded) {
-            notifBtn.text = "알림..."
+            notifBtn.text = act.getString(R.string.chat_notif_loading)
             notifBtn.setTextColor(C_MUTED)
             notifBtn.background = act.box(C_SURF, 10, C_BORDER)
-            notifBtn.contentDescription = "알림 설정 불러오는 중"
+            notifBtn.contentDescription = act.getString(R.string.chat_notif_loading_desc)
             return
         }
         if (c.type == "dm") {
             val on = !dmNotifMuted
-            notifBtn.text = if (notifSaving) "저장..." else if (on) "알림 켬" else "알림 끔"
+            notifBtn.text = act.getString(if (notifSaving) R.string.chat_notif_saving else if (on) R.string.chat_notif_on else R.string.chat_notif_off)
             notifBtn.setTextColor(if (on) C_TEXT else 0xFFFDA4AF.toInt())
             notifBtn.background = act.box(if (on) 0xFF302951.toInt() else 0xFF2B1A22.toInt(), 10, if (on) C_ACCENT else 0xFF66303E.toInt())
-            val targetLabel = if (isGroupDm) "그룹 메시지" else "이 대화"
-            notifBtn.contentDescription = if (on) "$targetLabel 알림 켜짐, 탭하여 알림 설정 열기" else "$targetLabel 알림 꺼짐, 탭하여 알림 설정 열기"
+            val targetLabel = act.getString(if (isGroupDm) R.string.common_group_dm else R.string.chat_notif_this_dm)
+            notifBtn.contentDescription = act.getString(if (on) R.string.chat_notif_dm_on_desc else R.string.chat_notif_dm_off_desc, targetLabel)
         } else {
             val effectiveLevel = channelNotifLevel ?: spaceNotifLevel
             val effectiveMuted = channelNotifMuted || spaceNotifMuted
             val isOff = effectiveMuted || effectiveLevel == "nothing"
             val isAll = !isOff && effectiveLevel == "all"
-            notifBtn.text = when {
-                notifSaving -> "저장..."
-                isOff -> "알림 끔"
-                isAll -> "알림 켬"
-                else -> "멘션만"
-            }
+            notifBtn.text = act.getString(when {
+                notifSaving -> R.string.chat_notif_saving
+                isOff -> R.string.chat_notif_off
+                isAll -> R.string.chat_notif_on
+                else -> R.string.chat_notif_mentions
+            })
             notifBtn.setTextColor(when {
                 isOff -> 0xFFFDA4AF.toInt()
                 isAll -> C_TEXT
@@ -219,11 +227,11 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                     else -> 0xFF453C6B.toInt()
                 },
             )
-            notifBtn.contentDescription = when {
-                isOff -> "채널 알림 꺼짐, 탭하여 알림 설정 열기"
-                isAll -> "모든 채널 메시지 알림 켜짐, 탭하여 알림 설정 열기"
-                else -> "멘션만 알림, 탭하여 알림 설정 열기"
-            }
+            notifBtn.contentDescription = act.getString(when {
+                isOff -> R.string.chat_notif_channel_off_desc
+                isAll -> R.string.chat_notif_channel_all_desc
+                else -> R.string.chat_notif_channel_mentions_desc
+            })
         }
     }
 
@@ -261,11 +269,11 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                 .onFailure {
                     if (req != notifReq || ch?.id != c.id || token != auth) return@onFailure
                     notifLoaded = false
-                    notifBtn.text = "알림 !"
+                    notifBtn.text = act.getString(R.string.chat_notif_error)
                     notifBtn.setTextColor(0xFFFDA4AF.toInt())
                     notifBtn.background = act.box(0xFF2B1A22.toInt(), 10, 0xFF66303E.toInt())
                     notifBtn.isEnabled = true
-                    notifBtn.contentDescription = "알림 설정 불러오기 실패, 탭하여 다시 시도"
+                    notifBtn.contentDescription = act.getString(R.string.chat_notif_error_desc)
                 }
         }
     }
@@ -326,21 +334,20 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                     renderNotificationButton()
                     dialog.dismiss()
                     if (notifDialog === dialog) notifDialog = null
-                    val prefix = if (isGroupDm) "이 그룹 메시지의" else "이 대화의"
-                    val msg = when {
-                        !muted -> "$prefix 알림을 켰습니다"
-                        mute == "1h" -> "$prefix 알림을 1시간 동안 껐습니다"
-                        mute == "8h" -> "$prefix 알림을 8시간 동안 껐습니다"
-                        mute == "24h" -> "$prefix 알림을 24시간 동안 껐습니다"
-                        else -> "$prefix 알림을 껐습니다"
-                    }
+                    val msg = act.getString(when {
+                        !muted -> if (isGroupDm) R.string.chat_dm_notif_enabled_group else R.string.chat_dm_notif_enabled
+                        mute == "1h" -> if (isGroupDm) R.string.chat_dm_notif_muted_1h_group else R.string.chat_dm_notif_muted_1h
+                        mute == "8h" -> if (isGroupDm) R.string.chat_dm_notif_muted_8h_group else R.string.chat_dm_notif_muted_8h
+                        mute == "24h" -> if (isGroupDm) R.string.chat_dm_notif_muted_24h_group else R.string.chat_dm_notif_muted_24h
+                        else -> if (isGroupDm) R.string.chat_dm_notif_muted_group else R.string.chat_dm_notif_muted
+                    })
                     android.widget.Toast.makeText(act, msg, android.widget.Toast.LENGTH_SHORT).show()
                 }
                 .onFailure { err ->
                     if (ch?.id != c.id || token != auth) return@onFailure
                     notifSaving = false
                     renderNotificationButton()
-                    val errMsg = err.message ?: "알림 설정을 변경하지 못했습니다"
+                    val errMsg = err.message ?: act.getString(R.string.chat_notif_save_failed)
                     if (dialog.isShowing) {
                         dialog.setBusy(false)
                         dialog.showError(errMsg)
@@ -387,22 +394,22 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                 dialog.dismiss()
                 if (notifDialog === dialog) notifDialog = null
                 val resolvedLevel = channelNotifLevel ?: spaceNotifLevel
-                val msg = when {
-                    cMuted && mute == "1h" -> "이 채널의 알림을 1시간 동안 껐습니다"
-                    cMuted && mute == "8h" -> "이 채널의 알림을 8시간 동안 껐습니다"
-                    cMuted && mute == "24h" -> "이 채널의 알림을 24시간 동안 껐습니다"
-                    cMuted -> "이 채널의 알림을 껐습니다"
-                    spaceNotifMuted -> "채널 설정을 저장했지만 스페이스 전체가 음소거 상태입니다"
-                    resolvedLevel == "nothing" -> "이 채널의 알림을 껐습니다"
-                    resolvedLevel == "all" -> "이 채널의 모든 메시지 알림을 켰습니다"
-                    channelNotifLevel == null -> "이 채널을 스페이스 기본 알림 설정으로 변경했습니다"
-                    else -> "이 채널을 멘션만 알림으로 설정했습니다"
-                }
+                val msg = act.getString(when {
+                    cMuted && mute == "1h" -> R.string.chat_channel_notif_muted_1h
+                    cMuted && mute == "8h" -> R.string.chat_channel_notif_muted_8h
+                    cMuted && mute == "24h" -> R.string.chat_channel_notif_muted_24h
+                    cMuted -> R.string.chat_channel_notif_muted
+                    spaceNotifMuted -> R.string.chat_channel_notif_space_muted
+                    resolvedLevel == "nothing" -> R.string.chat_channel_notif_muted
+                    resolvedLevel == "all" -> R.string.chat_channel_notif_all
+                    channelNotifLevel == null -> R.string.chat_channel_notif_default
+                    else -> R.string.chat_channel_notif_mentions
+                })
                 android.widget.Toast.makeText(act, msg, android.widget.Toast.LENGTH_SHORT).show()
             }.onFailure { err ->
                 notifSaving = false
                 renderNotificationButton()
-                val errMsg = err.message ?: "채널 알림 설정을 변경하지 못했습니다"
+                val errMsg = err.message ?: act.getString(R.string.chat_channel_notif_save_failed)
                 if (dialog.isShowing) {
                     dialog.setBusy(false)
                     dialog.showError(errMsg)
@@ -430,13 +437,13 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                         dialog.setBusy(false)
                         dialog.onSpaceUnmuted()
                     }
-                    android.widget.Toast.makeText(act, "스페이스 음소거를 해제했습니다", android.widget.Toast.LENGTH_SHORT).show()
+                    android.widget.Toast.makeText(act, act.getString(R.string.chat_space_unmuted), android.widget.Toast.LENGTH_SHORT).show()
                 }
                 .onFailure { err ->
                     if (ch?.id != c.id || token != auth) return@onFailure
                     notifSaving = false
                     renderNotificationButton()
-                    val errMsg = err.message ?: "스페이스 음소거를 해제하지 못했습니다"
+                    val errMsg = err.message ?: act.getString(R.string.chat_space_unmute_failed)
                     if (dialog.isShowing) {
                         dialog.setBusy(false)
                         dialog.showError(errMsg)
@@ -448,12 +455,12 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
     }
     private fun load(background: Boolean = false) {
         val auth = token ?: return; val c = ch ?: return; val req = ++loadReq
-        if (!c.can(ChannelItem.HISTORY)) { setStatus("이전 메시지 기록 조회 권한이 없습니다"); render(); return }
-        if (!background) { setStatus("메시지 불러오는 중..."); render(loading = true) }
+        if (!c.can(ChannelItem.HISTORY)) { setStatus(act.getString(R.string.chat_no_history_permission)); render(); return }
+        if (!background) { setStatus(act.getString(R.string.chat_loading_messages)); render(loading = true) }
         act.lifecycleScope.launch {
             runCatching { BackspaceApi.getMessages(auth, c.id, dm = c.type == "dm") }
                 .onSuccess { if (req == loadReq && ch?.id == c.id && token == auth) { msgs = it; setStatus(null); render(preserveScroll = background); msgs.mapNotNull { message -> message.id.toBigIntegerOrNull() }.maxOrNull()?.let { id -> afterRead?.invoke(c.id, id.toString()) } } }
-                .onFailure { if (req == loadReq && ch?.id == c.id && token == auth) { val m = it.message ?: "메시지를 불러오지 못했습니다"; setStatus(m); render(error = m, preserveScroll = background) } }
+                .onFailure { if (req == loadReq && ch?.id == c.id && token == auth) { val m = it.message ?: act.getString(R.string.chat_load_messages_failed); setStatus(m); render(error = m, preserveScroll = background) } }
         }
     }
     private fun send() {
@@ -463,7 +470,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         act.lifecycleScope.launch {
             runCatching { BackspaceApi.sendMessage(auth, c.id, text, dm = c.type == "dm") }
                 .onSuccess { s -> if (req == sendReq && ch?.id == c.id && token == auth) { sending = false; input.text.clear(); if (msgs.none { it.id == s.id }) msgs = msgs + s; syncChrome(c); render() } }
-                .onFailure { if (req == sendReq && ch?.id == c.id && token == auth) { sending = false; syncChrome(c); setStatus(it.message ?: "메시지 전송에 실패했습니다") } }
+                .onFailure { if (req == sendReq && ch?.id == c.id && token == auth) { sending = false; syncChrome(c); setStatus(it.message ?: act.getString(R.string.chat_send_failed)) } }
         }
     }
     private data class ChatInvite(val name: String, val code: String?, val origin: String?, val memberCount: Int?, val instance: String?)
@@ -498,11 +505,11 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
             return
         }
         val dialog = androidx.appcompat.app.AlertDialog.Builder(act)
-            .setTitle(invite.name.ifBlank { "스페이스 초대" })
-            .setMessage("이 스페이스에 참가할까요?")
-            .setNegativeButton("취소", null)
-            .setNeutralButton("웹에서 열기") { _, _ -> openChatWebLink(act, joinUrl) }
-            .setPositiveButton("참가", null)
+            .setTitle(invite.name.ifBlank { act.getString(R.string.chat_invite_title) })
+            .setMessage(act.getString(R.string.chat_invite_confirm))
+            .setNegativeButton(act.getString(R.string.common_cancel), null)
+            .setNeutralButton(act.getString(R.string.chat_invite_open_web)) { _, _ -> openChatWebLink(act, joinUrl) }
+            .setPositiveButton(act.getString(R.string.chat_invite_join), null)
             .show()
         val join = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
         join.setOnClickListener {
@@ -514,8 +521,8 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                 result.onSuccess {
                     dialog.dismiss()
                     onSpaceJoined()
-                    android.widget.Toast.makeText(act, "스페이스에 참가했어요", android.widget.Toast.LENGTH_SHORT).show()
-                }.onFailure { dialog.setMessage("참가할 수 없어요. 초대가 유효한지 확인하거나 웹에서 열어보세요.") }
+                    android.widget.Toast.makeText(act, act.getString(R.string.chat_invite_joined), android.widget.Toast.LENGTH_SHORT).show()
+                }.onFailure { dialog.setMessage(act.getString(R.string.chat_invite_join_failed)) }
             }
         }
     }
@@ -523,8 +530,8 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
     private fun render(loading: Boolean = false, error: String? = null, preserveScroll: Boolean = false) {
         val priorScroll = scroll.scrollY.takeIf { preserveScroll && scroll.canScrollVertically(1) }
         list.removeAllViews(); val c = ch ?: return
-        val empty = when { loading && msgs.isEmpty() -> "메시지를 불러오는 중입니다..."; error != null && msgs.isEmpty() -> error; msgs.isEmpty() -> when { !c.can(ChannelItem.HISTORY) -> "이전 메시지 기록을 볼 권한이 없습니다"; c.can(ChannelItem.SEND) -> "아직 메시지가 없습니다. 첫 대화를 시작해 보세요."; else -> "아직 메시지가 없습니다." }; else -> null }
-        if (empty != null) { list.addView(act.label(empty, 13f, C_MUTED).apply { setPadding(act.dp(6), act.dp(14), act.dp(6), act.dp(6)) }); if (error != null) list.addView(act.actionBtn("다시 시도", C_SURF) { load() }, LayoutParams(-2, -2).apply { topMargin = act.dp(8) }); return }
+        val empty = when { loading && msgs.isEmpty() -> act.getString(R.string.chat_loading_messages_empty); error != null && msgs.isEmpty() -> error; msgs.isEmpty() -> when { !c.can(ChannelItem.HISTORY) -> act.getString(R.string.chat_no_history_empty); c.can(ChannelItem.SEND) -> act.getString(R.string.chat_empty_can_send); else -> act.getString(R.string.chat_empty) }; else -> null }
+        if (empty != null) { list.addView(act.label(empty, 13f, C_MUTED).apply { setPadding(act.dp(6), act.dp(14), act.dp(6), act.dp(6)) }); if (error != null) list.addView(act.actionBtn(act.getString(R.string.common_retry), C_SURF) { load() }, LayoutParams(-2, -2).apply { topMargin = act.dp(8) }); return }
         var previous: MessageItem? = null
         var previousDay: String? = null
         var group: LinearLayout? = null
@@ -562,7 +569,12 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         }
         column.addView(titleRow, LayoutParams(-1, -2))
         val avatar = android.widget.FrameLayout(act).apply {
-            background = act.box(0xFF3B3165.toInt(), 14)
+            val paletteEntry = AvatarPalette.resolve(
+                id = message.authorId,
+                name = message.authorName,
+                avatarColor = message.authorAvatarColor,
+            )
+            background = AvatarPalette.avatarDrawable(paletteEntry, act.dp(14).toFloat())
             clipToOutline = true
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             addView(act.label(message.authorName.trim().take(2).ifBlank { "?" }, 14f, C_TEXT, true).apply {
@@ -596,11 +608,11 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
     }
 
     private fun buildInviteCard(message: MessageItem, invite: ChatInvite): View {
-        val sender = message.authorName.trim().ifEmpty { "알 수 없음" }; val spaceName = invite.name.ifBlank { "스페이스 초대" }
+        val sender = message.authorName.trim().ifEmpty { act.getString(R.string.common_unknown) }; val spaceName = invite.name.ifBlank { act.getString(R.string.chat_invite_title) }
         val initials = spaceName.trim().take(2).uppercase(Locale.ROOT).ifEmpty { "S" }
-        val meta = listOfNotNull(invite.memberCount?.let { "멤버 ${it}명" }, invite.instance).joinToString(" · ")
+        val meta = listOfNotNull(invite.memberCount?.let { act.getString(R.string.chat_invite_members, it) }, invite.instance).joinToString(" · ")
         val r = act.dp(15).toFloat(); val stroke = act.dp(1).coerceAtLeast(1)
-        val header = act.label("${sender} 님의 스페이스 초대", 11.5f, 0xFFC4B5FD.toInt(), true).apply {
+        val header = act.label(act.getString(R.string.chat_invite_header, sender), 11.5f, 0xFFC4B5FD.toInt(), true).apply {
             maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; setPadding(act.dp(12), act.dp(7), act.dp(12), act.dp(7))
             background = GradientDrawable().apply { setColor(0xFF262338.toInt()); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f) }
         }
@@ -612,11 +624,11 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
             addView(act.label(spaceName, 15.5f, 0xFFF5F5FA.toInt(), true).apply { maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END })
             if (meta.isNotEmpty()) addView(act.label(meta, 12f, 0xFFA0A0B8.toInt()).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }, LayoutParams(-1, -2).apply { topMargin = act.dp(3) })
         }
-        val action: View = if (invite.code != null) act.label("참가", 13.5f, Color.WHITE, true).apply {
+        val action: View = if (invite.code != null) act.label(act.getString(R.string.chat_invite_join), 13.5f, Color.WHITE, true).apply {
             gravity = Gravity.CENTER; minHeight = act.dp(40); minWidth = act.dp(64); setPadding(act.dp(14), act.dp(8), act.dp(14), act.dp(8))
             background = RippleDrawable(android.content.res.ColorStateList.valueOf(0x38FFFFFF), act.box(0xFF7C6CF6.toInt(), 10, 0xFF9385FA.toInt()), act.box(Color.WHITE, 10))
-            isClickable = true; isFocusable = true; contentDescription = "$spaceName 참가"; setOnClickListener { openSpaceInvite(invite) }
-        } else act.label("참가 불가", 12f, 0xFF8E8EA4.toInt(), true).apply {
+            isClickable = true; isFocusable = true; contentDescription = act.getString(R.string.chat_invite_join_desc, spaceName); setOnClickListener { openSpaceInvite(invite) }
+        } else act.label(act.getString(R.string.chat_invite_unavailable), 12f, 0xFF8E8EA4.toInt(), true).apply {
             gravity = Gravity.CENTER; setPadding(act.dp(10), act.dp(7), act.dp(10), act.dp(7)); background = act.box(0xFF282836.toInt(), 10, 0xFF38384A.toInt())
         }
         val body = LinearLayout(act).apply {
@@ -637,16 +649,16 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         }
         val text = when {
             !message.content.isNullOrBlank() -> message.content
-            message.attachments.isEmpty() -> "(내용 없음)"
+            message.attachments.isEmpty() -> act.getString(R.string.chat_no_content)
             else -> ""
         }
         if (text.isNotEmpty()) group.addView(act.label(text, 17f, C_TEXT).apply {
             setPadding(0, act.dp(3), 0, act.dp(3))
             configureMessageLinks(this)
         })
-        if (message.edited) group.addView(act.label("수정됨", 11f, C_MUTED))
+        if (message.edited) group.addView(act.label(act.getString(R.string.chat_edited), 11f, C_MUTED))
         message.attachments.forEach { file ->
-            group.addView(act.actionBtn("다운로드 · ${file.originalName}", C_SURF) {
+            group.addView(act.actionBtn(act.getString(R.string.chat_download_attachment, file.originalName), C_SURF) {
                 enqueueChatAttachment(act, BuildConfig.BASE_URL, file.filename, file.originalName)
             })
         }

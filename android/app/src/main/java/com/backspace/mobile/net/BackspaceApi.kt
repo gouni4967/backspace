@@ -1,6 +1,8 @@
 package com.backspace.mobile.net
 
+import com.backspace.mobile.AppStrings
 import com.backspace.mobile.BuildConfig
+import com.backspace.mobile.R
 import com.backspace.mobile.data.AuthSession
 import com.backspace.mobile.data.ChannelItem
 import com.backspace.mobile.data.LiveKitTokenResponse
@@ -22,6 +24,12 @@ object BackspaceApi {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val baseUrl = BuildConfig.BASE_URL.trimEnd('/')
     private val avatarCache = android.util.LruCache<String, android.graphics.Bitmap>(64)
+    private val bannerCache = android.util.LruCache<String, android.graphics.Bitmap>(16)
+
+    enum class ProfileImageKind(val baseName: String, val maxDimension: Int) {
+        AVATAR("avatar", 512),
+        BANNER("banner", 1280),
+    }
 
     sealed class SpaceJoinResult {
         data class Joined(val space: SpaceItem) : SpaceJoinResult()
@@ -56,7 +64,7 @@ object BackspaceApi {
         val body = executeForBody(req)
         val json = JSONObject(body)
         val token = json.optString("token")
-        if (token.isBlank()) throw IOException("로그인 토큰이 응답에 없습니다")
+        if (token.isBlank()) throw IOException(AppStrings.get(R.string.api_login_token_missing))
         val user = json.optJSONObject("user")
         val resolvedUser = user?.optString("username").orEmpty().ifBlank { username }
         val displayName = user?.optString("displayName").orEmpty()
@@ -120,7 +128,7 @@ object BackspaceApi {
         val lkToken = json.optString("token")
         val rawUrl = json.optString("url")
         if (lkToken.isBlank() || rawUrl.isBlank()) {
-            throw IOException("LiveKit 토큰 응답이 올바르지 않습니다")
+            throw IOException(AppStrings.get(R.string.api_livekit_invalid))
         }
         val resolvedUrl = if (rawUrl.startsWith("/")) {
             wsUrl().removeSuffix("/ws") + rawUrl
@@ -138,7 +146,7 @@ object BackspaceApi {
                     val obj = JSONObject(text)
                     obj.optString("error").ifBlank { obj.optString("message") }
                 }.getOrNull().orEmpty()
-                throw IOException(serverMsg.ifBlank { "요청 실패 (HTTP ${response.code})" })
+                throw IOException(serverMsg.ifBlank { AppStrings.get(R.string.api_request_failed, response.code) })
             }
             return text
         }
@@ -184,7 +192,7 @@ object BackspaceApi {
     suspend fun sendMessage(token: String, channelId: String, content: String, dm: Boolean = false): com.backspace.mobile.data.MessageItem = withContext(Dispatchers.IO) {
         val body = JSONObject().put("content", content).toString().toRequestBody(jsonMediaType)
         val req = Request.Builder().url(apiUrl(if (dm) "dm" else "channels", channelId, "messages").build()).header("Authorization", "Bearer $token").post(body).build()
-        parseMessage(JSONObject(executeForBody(req))) ?: throw IOException("메시지 응답이 올바르지 않습니다")
+        parseMessage(JSONObject(executeForBody(req))) ?: throw IOException(AppStrings.get(R.string.api_message_invalid))
     }
     suspend fun getHomeFriends(token: String): List<com.backspace.mobile.HomeFriend> = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(apiUrl("social", "friends").build())
@@ -194,7 +202,15 @@ object BackspaceApi {
             val friend = friends.optJSONObject(index) ?: return@mapNotNull null
             val username = friend.optStr("username") ?: return@mapNotNull null
             val id = friend.optStr("id") ?: return@mapNotNull null
-            com.backspace.mobile.HomeFriend(friend.optStr("displayName") ?: username, username, friend.optStr("status"), id, bio = friend.optStr("bio"), avatar = friend.optStr("avatar"))
+            com.backspace.mobile.HomeFriend(
+                name = friend.optStr("displayName") ?: username,
+                username = username,
+                status = friend.optStr("status"),
+                id = id,
+                bio = friend.optStr("bio"),
+                avatar = friend.optStr("avatar"),
+                avatarColor = com.backspace.mobile.AvatarPalette.normalize(friend.optStr("avatarColor")),
+            )
         }
     }
 
@@ -257,7 +273,7 @@ object BackspaceApi {
                     (u.optStr("displayName") ?: uname)?.let(peerNames::add)
                 }
                 val isGroup = ch.optBoolean("isGroup", false) || ch.optStr("ownerId") != null || (members?.length() ?: 0) > 2
-                val title = ch.optStr("name") ?: peerNames.joinToString(", ").ifBlank { if (isGroup) "그룹 메시지" else "다이렉트 메시지" }
+                val title = ch.optStr("name") ?: peerNames.joinToString(", ").ifBlank { AppStrings.get(if (isGroup) R.string.common_group_dm else R.string.common_dm) }
                 add(com.backspace.mobile.data.DmChannelSummary(id = id, isGroup = isGroup, name = title, peerIds = peerIds))
             }
         }
@@ -344,7 +360,7 @@ object BackspaceApi {
             .patch(payload.toString().toRequestBody(jsonMediaType))
             .build()
         val json = JSONObject(executeForBody(req))
-        parseChannelNotificationSetting(json) ?: throw IOException("알림 설정 응답이 올바르지 않습니다")
+        parseChannelNotificationSetting(json) ?: throw IOException(AppStrings.get(R.string.api_notif_invalid))
     }
 
     suspend fun updateSpaceNotificationSetting(
@@ -362,7 +378,7 @@ object BackspaceApi {
             .patch(payload.toString().toRequestBody(jsonMediaType))
             .build()
         val json = JSONObject(executeForBody(req))
-        parseChannelNotificationSetting(json) ?: throw IOException("알림 설정 응답이 올바르지 않습니다")
+        parseChannelNotificationSetting(json) ?: throw IOException(AppStrings.get(R.string.api_notif_invalid))
     }
 
     suspend fun updateDmNotificationSetting(
@@ -377,7 +393,7 @@ object BackspaceApi {
             .patch(payload.toString().toRequestBody(jsonMediaType))
             .build()
         val json = JSONObject(executeForBody(req))
-        parseDmNotificationSetting(json) ?: throw IOException("DM 알림 설정 응답이 올바르지 않습니다")
+        parseDmNotificationSetting(json) ?: throw IOException(AppStrings.get(R.string.api_dm_notif_invalid))
     }
 
     private fun parseChannelNotificationSetting(o: JSONObject): com.backspace.mobile.data.ChannelNotificationSetting? {
@@ -415,23 +431,23 @@ object BackspaceApi {
 
     fun parseLocalInviteCode(rawInput: String): String {
         val trimmed = rawInput.trim()
-        if (trimmed.isEmpty()) throw IOException("초대 코드 또는 링크를 입력해 주세요.")
+        if (trimmed.isEmpty()) throw IOException(AppStrings.get(R.string.api_invite_empty))
         val codePattern = Regex("[A-Za-z0-9_-]{1,128}")
         if (trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) {
-            val parsed = trimmed.toHttpUrlOrNull() ?: throw IOException("올바른 초대 링크 형식이 아닙니다.")
+            val parsed = trimmed.toHttpUrlOrNull() ?: throw IOException(AppStrings.get(R.string.api_invite_invalid_url))
             val origin = baseUrl.toHttpUrl()
             if (parsed.scheme != "https" || !parsed.host.equals(origin.host, ignoreCase = true) || parsed.port != origin.port) {
-                throw IOException("현재 연결된 서버의 초대 링크만 참가할 수 있습니다.")
+                throw IOException(AppStrings.get(R.string.api_invite_wrong_server))
             }
             val segs = parsed.pathSegments.filter { it.isNotEmpty() }
             val code = if (segs.size == 2 && segs[0].equals("join", ignoreCase = true)) segs[1] else ""
-            if (!codePattern.matches(code)) throw IOException("유효한 스페이스 초대 링크가 아닙니다.")
+            if (!codePattern.matches(code)) throw IOException(AppStrings.get(R.string.api_invite_invalid_link))
             return code
         }
         val normalized = trimmed.removePrefix("/").let {
             if (it.startsWith("join/", ignoreCase = true)) it.substring(5).substringBefore('?').substringBefore('#') else it
         }
-        if (!codePattern.matches(normalized)) throw IOException("유효한 초대 코드를 입력해 주세요.")
+        if (!codePattern.matches(normalized)) throw IOException(AppStrings.get(R.string.api_invite_invalid_code))
         return normalized
     }
 
@@ -451,7 +467,7 @@ object BackspaceApi {
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
         val obj = JSONObject(executeForBody(req))
-        val id = obj.optStr("id") ?: throw IOException("스페이스 응답이 올바르지 않습니다")
+        val id = obj.optStr("id") ?: throw IOException(AppStrings.get(R.string.api_space_invalid))
         SpaceItem(id = id, name = obj.optStr("name") ?: name.trim())
     }
 
@@ -467,7 +483,7 @@ object BackspaceApi {
             val text = response.body?.string().orEmpty()
             val obj = runCatching { JSONObject(text) }.getOrNull()
             if (response.isSuccessful) {
-                val id = obj?.optStr("id") ?: throw IOException("스페이스 응답이 올바르지 않습니다")
+                val id = obj?.optStr("id") ?: throw IOException(AppStrings.get(R.string.api_space_invalid))
                 return@withContext SpaceJoinResult.Joined(SpaceItem(id = id, name = obj.optStr("name") ?: id))
             }
             val errCode = obj?.optStr("code")
@@ -479,7 +495,7 @@ object BackspaceApi {
                 return@withContext SpaceJoinResult.RequestPending
             }
             val msg = obj?.optStr("error") ?: obj?.optStr("message")
-            throw IOException(msg ?: "스페이스에 참가하지 못했습니다 (HTTP ${response.code})")
+            throw IOException(msg ?: AppStrings.get(R.string.api_space_join_failed, response.code))
         }
     }
 
@@ -516,31 +532,274 @@ object BackspaceApi {
         return avatarCache.get(key)
     }
 
-    fun clearAvatarCache() = avatarCache.evictAll()
+    fun getCachedBanner(banner: String?): android.graphics.Bitmap? {
+        val key = banner?.let(::resolveSafeAvatarUrl)?.toString() ?: return null
+        return bannerCache.get(key)
+    }
 
-    suspend fun loadChatAvatar(avatar: String): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
-        val url = resolveSafeAvatarUrl(avatar) ?: return@withContext null
+    fun evictProfileImageCache(path: String?) {
+        val key = path?.let(::resolveSafeAvatarUrl)?.toString() ?: return
+        avatarCache.remove(key)
+        bannerCache.remove(key)
+    }
+
+    fun clearAvatarCache() {
+        avatarCache.evictAll()
+        bannerCache.evictAll()
+    }
+
+    suspend fun loadChatAvatar(avatar: String): android.graphics.Bitmap? =
+        loadUploadedImage(avatar, avatarCache, maxBytes = 2L * 1024L * 1024L, maxDimension = 256)
+
+    suspend fun loadProfileBanner(banner: String): android.graphics.Bitmap? =
+        loadUploadedImage(banner, bannerCache, maxBytes = 6L * 1024L * 1024L, maxDimension = 1280)
+
+    private suspend fun loadUploadedImage(
+        assetPath: String,
+        cache: android.util.LruCache<String, android.graphics.Bitmap>,
+        maxBytes: Long,
+        maxDimension: Int,
+    ): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+        val url = resolveSafeAvatarUrl(assetPath) ?: return@withContext null
         val key = url.toString()
-        avatarCache.get(key)?.let { return@withContext it }
+        cache.get(key)?.let { return@withContext it }
         val request = Request.Builder().url(url).build()
         httpClient.newBuilder().followRedirects(false).build().newCall(request).execute().use { response ->
             val body = response.body ?: return@withContext null
             if (!response.isSuccessful || body.contentType()?.type != "image") return@withContext null
             val source = body.source()
-            if (source.request(1024 * 1024 + 1L)) return@withContext null
+            if (source.request(maxBytes + 1L)) return@withContext null
             val bytes = source.readByteArray()
             val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
             android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-            if (opts.outWidth !in 1..4096 || opts.outHeight !in 1..4096) return@withContext null
+            if (opts.outWidth !in 1..8192 || opts.outHeight !in 1..8192) return@withContext null
             opts.inJustDecodeBounds = false
-            while (maxOf(opts.outWidth, opts.outHeight) / opts.inSampleSize.coerceAtLeast(1) > 256) {
+            while (maxOf(opts.outWidth, opts.outHeight) / opts.inSampleSize.coerceAtLeast(1) > maxDimension) {
                 opts.inSampleSize = opts.inSampleSize.coerceAtLeast(1) * 2
             }
             android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.also { bitmap ->
-                avatarCache.put(key, bitmap)
+                cache.put(key, bitmap)
             }
         }
     }
+
+    suspend fun decodeLocalProfilePreview(
+        resolver: android.content.ContentResolver,
+        uri: android.net.Uri,
+        maxDimension: Int,
+    ): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+        val raw = runCatching { readBoundedBytes(resolver, uri, MAX_RAW_IMAGE_BYTES) }.getOrNull() ?: return@withContext null
+        decodeOrientedBitmap(raw, maxDimension)
+    }
+
+    suspend fun uploadProfileImage(
+        token: String,
+        resolver: android.content.ContentResolver,
+        uri: android.net.Uri,
+        kind: ProfileImageKind,
+    ): String = withContext(Dispatchers.IO) {
+        val prepared = prepareProfileImageUpload(resolver, uri, kind)
+        val endpoint = apiUrl("files").build()
+        val filenameMeta = android.util.Base64.encodeToString(prepared.filename.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val filetypeMeta = android.util.Base64.encodeToString(prepared.mimeType.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val create = Request.Builder()
+            .url(endpoint)
+            .header("Authorization", "Bearer $token")
+            .header("Tus-Resumable", "1.0.0")
+            .header("Upload-Length", prepared.bytes.size.toString())
+            .header("Upload-Metadata", "filename $filenameMeta,filetype $filetypeMeta")
+            .post(ByteArray(0).toRequestBody())
+            .build()
+        val uploadUrl = httpClient.newBuilder().followRedirects(false).build().newCall(create).execute().use { response ->
+            val errBody = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IOException(extractUploadError(errBody, response.code))
+            }
+            val location = response.header("Location")
+                ?: throw IOException(AppStrings.get(R.string.api_upload_no_location))
+            val target = endpoint.resolve(location)
+                ?: throw IOException(AppStrings.get(R.string.api_upload_invalid_location))
+            if (target.scheme != endpoint.scheme || target.host != endpoint.host ||
+                target.port != endpoint.port || !target.encodedPath.startsWith("/api/files/")
+            ) {
+                throw IOException(AppStrings.get(R.string.api_upload_invalid_location))
+            }
+            target
+        }
+
+        val chunkSize = 4 * 1024 * 1024
+        var offset = 0
+        var finalBody = ""
+        try {
+            while (offset < prepared.bytes.size) {
+                val end = minOf(offset + chunkSize, prepared.bytes.size)
+                val chunk = if (offset == 0 && end == prepared.bytes.size) {
+                    prepared.bytes
+                } else {
+                    prepared.bytes.copyOfRange(offset, end)
+                }
+                val patch = Request.Builder()
+                    .url(uploadUrl)
+                    .header("Authorization", "Bearer $token")
+                    .header("Tus-Resumable", "1.0.0")
+                    .header("Upload-Offset", offset.toString())
+                    .patch(chunk.toRequestBody("application/offset+octet-stream".toMediaType()))
+                    .build()
+                httpClient.newBuilder().followRedirects(false).build().newCall(patch).execute().use { response ->
+                    val text = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        throw IOException(extractUploadError(text, response.code))
+                    }
+                    offset = response.header("Upload-Offset")?.toIntOrNull() ?: end
+                    if (text.isNotBlank()) finalBody = text
+                }
+            }
+        } catch (t: Throwable) {
+            runCatching {
+                val abort = Request.Builder()
+                    .url(uploadUrl)
+                    .header("Authorization", "Bearer $token")
+                    .header("Tus-Resumable", "1.0.0")
+                    .delete()
+                    .build()
+                httpClient.newCall(abort).execute().close()
+            }
+            throw t
+        }
+        val uploadedFilename = runCatching { JSONObject(finalBody).optStr("filename") }.getOrNull()
+            ?: throw IOException(AppStrings.get(R.string.api_upload_no_filename))
+        "/api/uploads/$uploadedFilename"
+    }
+
+    private data class PreparedImage(val bytes: ByteArray, val filename: String, val mimeType: String)
+
+    private fun prepareProfileImageUpload(
+        resolver: android.content.ContentResolver,
+        uri: android.net.Uri,
+        kind: ProfileImageKind,
+    ): PreparedImage {
+        val raw = readBoundedBytes(resolver, uri, MAX_RAW_IMAGE_BYTES)
+        if (raw.isEmpty()) throw IOException(AppStrings.get(R.string.api_upload_empty))
+
+        val mime = resolver.getType(uri)?.lowercase(java.util.Locale.US)
+        if (isGifHeader(raw) || mime == "image/gif") {
+            if (raw.size > MAX_UPLOAD_IMAGE_BYTES) {
+                throw IOException(AppStrings.get(R.string.api_upload_gif_too_large))
+            }
+            return PreparedImage(raw, "${kind.baseName}.gif", "image/gif")
+        }
+
+        val bitmap = decodeOrientedBitmap(raw, kind.maxDimension)
+            ?: throw IOException(AppStrings.get(R.string.api_upload_unsupported))
+        try {
+            val out = java.io.ByteArrayOutputStream()
+            val format = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                android.graphics.Bitmap.CompressFormat.WEBP_LOSSY
+            } else {
+                @Suppress("DEPRECATION")
+                android.graphics.Bitmap.CompressFormat.WEBP
+            }
+            val encoded = bitmap.compress(format, 88, out) && out.size() > 0
+            val result = if (encoded) {
+                PreparedImage(out.toByteArray(), "${kind.baseName}.webp", "image/webp")
+            } else {
+                val jpegOut = java.io.ByteArrayOutputStream()
+                if (!bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, jpegOut) || jpegOut.size() == 0) {
+                    throw IOException(AppStrings.get(R.string.api_upload_process_failed))
+                }
+                PreparedImage(jpegOut.toByteArray(), "${kind.baseName}.jpg", "image/jpeg")
+            }
+            if (result.bytes.size > MAX_UPLOAD_IMAGE_BYTES) {
+                throw IOException(AppStrings.get(R.string.api_upload_max_8mb))
+            }
+            return result
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun readBoundedBytes(resolver: android.content.ContentResolver, uri: android.net.Uri, maxBytes: Int): ByteArray {
+        val stream = resolver.openInputStream(uri) ?: throw IOException(AppStrings.get(R.string.api_upload_read_failed))
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        stream.use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (output.size() + read > maxBytes) {
+                    throw IOException(AppStrings.get(R.string.api_upload_too_large))
+                }
+                output.write(buffer, 0, read)
+            }
+        }
+        return output.toByteArray()
+    }
+
+    private fun isGifHeader(bytes: ByteArray): Boolean = bytes.size >= 6 &&
+        bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte() &&
+        bytes[3] == '8'.code.toByte() && (bytes[4] == '7'.code.toByte() || bytes[4] == '9'.code.toByte()) &&
+        bytes[5] == 'a'.code.toByte()
+
+    private fun decodeOrientedBitmap(raw: ByteArray, maxDimension: Int): android.graphics.Bitmap? {
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxDimension) {
+            sample *= 2
+        }
+        val decoded = android.graphics.BitmapFactory.decodeByteArray(
+            raw,
+            0,
+            raw.size,
+            android.graphics.BitmapFactory.Options().apply { inSampleSize = sample },
+        ) ?: return null
+
+        val orientation = runCatching {
+            android.media.ExifInterface(java.io.ByteArrayInputStream(raw)).getAttributeInt(
+                android.media.ExifInterface.TAG_ORIENTATION,
+                android.media.ExifInterface.ORIENTATION_NORMAL,
+            )
+        }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
+
+        val matrix = android.graphics.Matrix()
+        when (orientation) {
+            android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            android.media.ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f) }
+            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            android.media.ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f) }
+            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        }
+        val maxSide = maxOf(decoded.width, decoded.height)
+        if (maxSide > maxDimension) {
+            val scale = maxDimension.toFloat() / maxSide.toFloat()
+            matrix.postScale(scale, scale)
+        }
+        if (matrix.isIdentity) return decoded
+        val transformed = android.graphics.Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+        if (transformed !== decoded) decoded.recycle()
+        return transformed
+    }
+
+    private fun extractUploadError(body: String, code: Int): String {
+        val fromJson = runCatching {
+            val obj = JSONObject(body)
+            obj.optStr("error") ?: obj.optStr("message")
+        }.getOrNull()
+        if (!fromJson.isNullOrBlank()) return fromJson
+        val trimmed = body.trim().takeIf { it.isNotEmpty() && !it.startsWith("<") }
+        if (trimmed != null) return trimmed
+        return when (code) {
+            413 -> AppStrings.get(R.string.api_upload_413)
+            429 -> AppStrings.get(R.string.api_upload_429)
+            else -> AppStrings.get(R.string.api_upload_failed_http, code)
+        }
+    }
+
+    private const val MAX_RAW_IMAGE_BYTES = 24 * 1024 * 1024
+    private const val MAX_UPLOAD_IMAGE_BYTES = 8 * 1024 * 1024
 
     suspend fun getMe(token: String): com.backspace.mobile.UserProfile = withContext(Dispatchers.IO) {
         parseUserProfile(JSONObject(executeForBody(Request.Builder().url(apiUrl("users", "@me").build()).header("Authorization", "Bearer $token").get().build())))
@@ -552,7 +811,7 @@ object BackspaceApi {
     suspend fun changePassword(token: String, currentPassword: String, newPassword: String): String = withContext(Dispatchers.IO) {
         val body = JSONObject().put("currentPassword", currentPassword).put("newPassword", newPassword).toString().toRequestBody(jsonMediaType)
         val req = Request.Builder().url(apiUrl("users", "@me", "change-password").build()).header("Authorization", "Bearer $token").post(body).build()
-        JSONObject(executeForBody(req)).optStr("token") ?: throw IOException("토큰 응답이 올바르지 않습니다")
+        JSONObject(executeForBody(req)).optStr("token") ?: throw IOException(AppStrings.get(R.string.api_token_invalid))
     }
     suspend fun deleteAccount(token: String, username: String, password: String?): Unit = withContext(Dispatchers.IO) {
         val payload = JSONObject().put("username", username)
@@ -570,10 +829,10 @@ object BackspaceApi {
                     (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optStr("name") }
                 }.orEmpty()
                 val suffix = if (names.isNotEmpty()) " (${names.joinToString(", ")})" else ""
-                throw IOException("소유 중인 스페이스를 먼저 이전하거나 삭제해야 계정을 삭제할 수 있어요$suffix.")
+                throw IOException(AppStrings.get(R.string.api_delete_owned_spaces, suffix))
             }
             val msg = obj?.optStr("error") ?: obj?.optStr("message")
-            throw IOException(msg ?: "계정을 삭제하지 못했습니다 (HTTP ${response.code})")
+            throw IOException(msg ?: AppStrings.get(R.string.api_delete_failed, response.code))
         }
     }
     suspend fun getInstanceInfo(): com.backspace.mobile.InstanceInfo = withContext(Dispatchers.IO) {
@@ -656,6 +915,190 @@ object BackspaceApi {
             lastDay = o.optStr("lastDay"),
         )
     }
+
+    suspend fun getStreamingLimits(token: String): com.backspace.mobile.InstanceStreamingLimits = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(apiUrl("settings", "streaming").build())
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        parseStreamingLimits(JSONObject(executeForBody(req)))
+    }
+
+    suspend fun updateStreamingLimits(
+        token: String,
+        payload: JSONObject,
+    ): com.backspace.mobile.InstanceStreamingLimits = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(apiUrl("settings", "streaming").build())
+            .header("Authorization", "Bearer $token")
+            .patch(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+        parseStreamingLimits(JSONObject(executeForBody(req)))
+    }
+
+    suspend fun getAdminUsers(
+        token: String,
+        query: String = "",
+        page: Int = 1,
+        pageSize: Int = 25,
+        showDeleted: Boolean = false,
+        homeInstance: String = "",
+        role: String = "",
+        sort: String = "newest",
+    ): com.backspace.mobile.AdminUserListResponse = withContext(Dispatchers.IO) {
+        val url = apiUrl("admin", "users").apply {
+            if (query.isNotBlank()) addQueryParameter("q", query.trim())
+            addQueryParameter("page", page.coerceAtLeast(1).toString())
+            addQueryParameter("pageSize", pageSize.coerceIn(1, 100).toString())
+            if (showDeleted) addQueryParameter("showDeleted", "true")
+            if (homeInstance.isNotBlank()) addQueryParameter("homeInstance", homeInstance)
+            if (role.isNotBlank()) addQueryParameter("role", role)
+            if (sort.isNotBlank()) addQueryParameter("sort", sort)
+        }.build()
+        val req = Request.Builder().url(url).header("Authorization", "Bearer $token").get().build()
+        val o = JSONObject(executeForBody(req))
+        val arr = o.optJSONArray("users") ?: JSONArray()
+        val users = buildList {
+            for (i in 0 until arr.length()) {
+                val u = arr.optJSONObject(i) ?: continue
+                parseAdminUser(u)?.let(::add)
+            }
+        }
+        com.backspace.mobile.AdminUserListResponse(
+            users = users,
+            total = o.optInt("total", users.size),
+            page = o.optInt("page", page),
+            pageSize = o.optInt("pageSize", pageSize),
+        )
+    }
+
+    suspend fun getAdminUserInstances(token: String): List<String> = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(apiUrl("admin", "users", "instances").build())
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        val o = JSONObject(executeForBody(req))
+        val arr = o.optJSONArray("instances") ?: JSONArray()
+        buildList {
+            for (i in 0 until arr.length()) {
+                val item = arr.optString(i, "").trim()
+                if (item.isNotEmpty()) add(item)
+            }
+        }
+    }
+
+    suspend fun setAdminUserRole(
+        token: String,
+        userId: String,
+        isAdmin: Boolean,
+    ): com.backspace.mobile.AdminUser = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("isAdmin", isAdmin).toString().toRequestBody(jsonMediaType)
+        val req = Request.Builder()
+            .url(apiUrl("admin", "users", userId, "role").build())
+            .header("Authorization", "Bearer $token")
+            .patch(body)
+            .build()
+        val obj = JSONObject(executeForBody(req))
+        parseAdminUser(obj) ?: throw IOException(AppStrings.get(R.string.admin_users_role_failed))
+    }
+
+    suspend fun resetAdminUserPassword(token: String, userId: String): String = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(apiUrl("admin", "users", userId, "reset-password").build())
+            .header("Authorization", "Bearer $token")
+            .post("{}".toRequestBody(jsonMediaType))
+            .build()
+        val obj = JSONObject(executeForBody(req))
+        obj.optStr("temporaryPassword") ?: throw IOException(AppStrings.get(R.string.api_admin_reset_pw_invalid))
+    }
+
+    suspend fun deleteAdminUser(token: String, userId: String): Unit = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(apiUrl("admin", "users", userId).build())
+            .header("Authorization", "Bearer $token")
+            .delete()
+            .build()
+        httpClient.newCall(req).execute().use { response ->
+            val text = response.body?.string().orEmpty()
+            if (response.isSuccessful) return@withContext
+            val obj = runCatching { JSONObject(text) }.getOrNull()
+            if (obj?.optStr("code") == "user_owns_spaces") {
+                val names = obj.optJSONArray("ownedSpaces")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optStr("name") }
+                }.orEmpty()
+                val suffix = if (names.isNotEmpty()) " (${names.joinToString(", ")})" else ""
+                throw IOException(AppStrings.get(R.string.api_admin_delete_owned_spaces, suffix))
+            }
+            val msg = obj?.optStr("error") ?: obj?.optStr("message")
+            throw IOException(msg ?: AppStrings.get(R.string.api_request_failed, response.code))
+        }
+    }
+
+    private fun parseStreamingLimits(o: JSONObject): com.backspace.mobile.InstanceStreamingLimits {
+        val resArr = o.optJSONArray("allowedResolutions") ?: JSONArray()
+        val allowedRes = buildList {
+            for (i in 0 until resArr.length()) {
+                val raw = resArr.opt(i)?.toString()?.trim().orEmpty()
+                if (raw == "native" || raw.toIntOrNull() in com.backspace.mobile.StreamingConstants.STANDARD_RESOLUTIONS) {
+                    if (raw !in this) add(raw)
+                }
+            }
+        }
+        val fpsArr = o.optJSONArray("allowedFramerates") ?: JSONArray()
+        val allowedFps = buildList {
+            for (i in 0 until fpsArr.length()) {
+                val n = fpsArr.optInt(i, -1)
+                if (n in com.backspace.mobile.StreamingConstants.STANDARD_FRAMERATES && n !in this) {
+                    add(n)
+                }
+            }
+        }.sorted()
+        val overridesObj = if (o.has("bitrateMatrixOverrides") && !o.isNull("bitrateMatrixOverrides")) {
+            o.optJSONObject("bitrateMatrixOverrides")
+        } else null
+        val overrides = overridesObj?.let { mapObj ->
+            val out = LinkedHashMap<String, Int>()
+            val keys = mapObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = mapObj.optInt(k, -1)
+                if (v in 1..com.backspace.mobile.StreamingConstants.BITRATE_CEILING) {
+                    out[k] = v
+                }
+            }
+            out.takeIf { it.isNotEmpty() }
+        }
+        return com.backspace.mobile.InstanceStreamingLimits(
+            maxBitrateKbps = o.optInt("maxBitrateKbps", 8000),
+            minBitrateKbps = o.optInt("minBitrateKbps", 500),
+            bitrateStepKbps = o.optInt("bitrateStepKbps", 500),
+            allowedResolutions = allowedRes,
+            allowedFramerates = allowedFps,
+            maxResolution = o.optInt("maxResolution", 1080),
+            maxFramerate = o.optInt("maxFramerate", 60),
+            allowCustomBitrate = o.optBoolean("allowCustomBitrate", true),
+            bitrateMatrixOverrides = overrides,
+        )
+    }
+
+    private fun parseAdminUser(o: JSONObject): com.backspace.mobile.AdminUser? {
+        val id = o.optStr("id") ?: return null
+        val username = o.optStr("username") ?: return null
+        return com.backspace.mobile.AdminUser(
+            id = id,
+            username = username,
+            displayName = o.optStr("displayName") ?: username,
+            avatar = o.optStr("avatar"),
+            avatarColor = com.backspace.mobile.AvatarPalette.normalize(o.optStr("avatarColor")),
+            status = o.optStr("status") ?: "offline",
+            isAdmin = o.optBoolean("isAdmin", false),
+            isDeleted = o.optBoolean("isDeleted", false),
+            homeInstance = o.optStr("homeInstance"),
+            createdAt = o.optLong("createdAt", 0L),
+        )
+    }
     private fun parseAdminSettings(o: JSONObject) = com.backspace.mobile.InstanceAdminSettings(
         instanceName = o.optStr("instanceName") ?: "Backspace",
         registrationOpen = o.optBoolean("registrationOpen", false),
@@ -671,25 +1114,43 @@ object BackspaceApi {
         autoAcceptPeering = o.optBoolean("autoAcceptPeering", false),
     )
     private fun parseUserProfile(o: JSONObject) = com.backspace.mobile.UserProfile(
-        o.optStr("username").orEmpty(), o.optStr("displayName").orEmpty(), o.optStr("bio").orEmpty(),
-        o.optStr("status") ?: "online", o.optStr("customStatus").orEmpty(),
-        o.optBoolean("discoverable", true), o.optBoolean("showActivity", true),
-        o.optStr("homeInstance") != null && !o.optBoolean("federationHomeOrphaned", false),
+        id = o.optStr("id").orEmpty(),
+        username = o.optStr("username").orEmpty(),
+        displayName = o.optStr("displayName").orEmpty(),
+        bio = o.optStr("bio").orEmpty(),
+        status = o.optStr("status") ?: "online",
+        customStatus = o.optStr("customStatus").orEmpty(),
+        discoverable = o.optBoolean("discoverable", true),
+        showActivity = o.optBoolean("showActivity", true),
+        managedByHome = o.optStr("homeInstance") != null && !o.optBoolean("federationHomeOrphaned", false),
         avatar = o.optStr("avatar"),
+        banner = o.optStr("banner"),
+        avatarColor = com.backspace.mobile.AvatarPalette.normalize(o.optStr("avatarColor")),
         isAdmin = o.optBoolean("isAdmin", false),
     )
 
     private fun apiUrl(vararg segs: String) = baseUrl.toHttpUrl().newBuilder().addPathSegment("api").apply { segs.forEach { addPathSegment(it) } }
     private fun parseMessage(o: JSONObject): com.backspace.mobile.data.MessageItem? {
         val id = o.optStr("id") ?: return null; val u = o.optJSONObject("user")
-        val author = u?.optStr("displayName") ?: u?.optStr("username") ?: "알 수 없음"
+        val author = u?.optStr("displayName") ?: u?.optStr("username") ?: AppStrings.get(R.string.common_unknown)
         val atts = o.optJSONArray("attachments")
         val attachments = (0 until (atts?.length() ?: 0)).mapNotNull { index ->
             val entry = atts?.optJSONObject(index) ?: return@mapNotNull null
             val filename = entry.optStr("filename") ?: return@mapNotNull null
             com.backspace.mobile.data.ChatAttachment(filename, entry.optStr("originalName") ?: filename)
         }
-        return com.backspace.mobile.data.MessageItem(id, author, o.optStr("content"), o.optStr("type") ?: "user", o.optLong("createdAt", 0L), !o.isNull("editedAt") && o.optLong("editedAt", 0L) > 0L, attachments, authorId = o.optStr("userId") ?: u?.optStr("id"), authorAvatar = u?.optStr("avatar"))
+        return com.backspace.mobile.data.MessageItem(
+            id = id,
+            authorName = author,
+            content = o.optStr("content"),
+            type = o.optStr("type") ?: "user",
+            createdAt = o.optLong("createdAt", 0L),
+            edited = !o.isNull("editedAt") && o.optLong("editedAt", 0L) > 0L,
+            attachments = attachments,
+            authorId = o.optStr("userId") ?: u?.optStr("id"),
+            authorAvatar = u?.optStr("avatar"),
+            authorAvatarColor = com.backspace.mobile.AvatarPalette.normalize(u?.optStr("avatarColor")),
+        )
     }
     private fun JSONObject.optStr(key: String): String? = if (!has(key) || isNull(key)) null else opt(key)?.toString()?.takeIf { it.isNotBlank() }
 }

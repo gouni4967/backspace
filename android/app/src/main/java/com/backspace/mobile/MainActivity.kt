@@ -1,9 +1,11 @@
 package com.backspace.mobile
 
 import android.Manifest
+import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -11,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.text.method.PasswordTransformationMethod
+import android.util.Rational
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -36,6 +39,7 @@ import com.backspace.mobile.data.SpaceItem
 import com.backspace.mobile.net.BackspaceApi
 import com.backspace.mobile.push.ActiveConversationTracker
 import com.backspace.mobile.push.PushManager
+import com.backspace.mobile.voice.AppSoundPlayer
 import com.backspace.mobile.voice.VoiceParticipant
 import com.backspace.mobile.voice.VoicePhase
 import com.backspace.mobile.voice.VoiceScreenShareTile
@@ -99,7 +103,7 @@ class MainActivity : AppCompatActivity() {
         if (micGranted && target != null) {
             startVoiceJoin(target)
         } else if (!micGranted) {
-            statusBannerText.text = "음성 채널 참가를 위해 마이크 권한이 필요합니다"
+            statusBannerText.text = getString(R.string.nav_mic_permission_required)
             android.widget.Toast.makeText(this, statusBannerText.text, android.widget.Toast.LENGTH_SHORT).show()
         }
     }
@@ -109,16 +113,25 @@ class MainActivity : AppCompatActivity() {
     ) { granted ->
         if (::settingsPane.isInitialized) settingsPane.refreshVoiceState()
         if (!granted) {
-            android.widget.Toast.makeText(this, "마이크 권한이 거부되었습니다", android.widget.Toast.LENGTH_SHORT).show()
+            android.widget.Toast.makeText(this, getString(R.string.nav_mic_permission_denied), android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 
+    private val settingsCameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (::settingsPane.isInitialized) settingsPane.onCameraPermissionResult(granted)
+    }
+
     override fun attachBaseContext(newBase: Context) {
-        super.attachBaseContext(AppSettingsStore.applyDisplayScale(newBase))
+        val wrapped = AppSettingsStore.applyAppConfig(newBase)
+        AppStrings.init(wrapped)
+        super.attachBaseContext(wrapped)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppStrings.init(this)
         sessionStore = SessionStore(this)
         session = sessionStore.load()
 
@@ -191,19 +204,19 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(20), dp(20), dp(20), dp(20))
         }
         val title = TextView(this).apply {
-            text = "Backspace"
+            text = getString(R.string.app_name)
             textSize = 24f
             setTypeface(null, Typeface.BOLD)
             setTextColor(COLOR_TEXT)
         }
         val subtitle = TextView(this).apply {
-            text = "기존 Backspace 계정으로 로그인"
+            text = getString(R.string.login_subtitle)
             textSize = 13f
             setTextColor(COLOR_MUTED)
             setPadding(0, dp(4), 0, dp(16))
         }
         usernameInput = EditText(this).apply {
-            hint = "아이디"
+            hint = getString(R.string.login_username_hint)
             setTextColor(COLOR_TEXT)
             setHintTextColor(COLOR_MUTED)
             background = roundedBg(COLOR_SURFACE, 10)
@@ -211,14 +224,14 @@ class MainActivity : AppCompatActivity() {
             isSingleLine = true
         }
         passwordInput = EditText(this).apply {
-            hint = "비밀번호"
+            hint = getString(R.string.login_password_hint)
             setTextColor(COLOR_TEXT)
             setHintTextColor(COLOR_MUTED)
             background = roundedBg(COLOR_SURFACE, 10)
             setPadding(dp(12), dp(12), dp(12), dp(12))
             applyPasswordMask(this)
         }
-        loginButton = styledButton("로그인", COLOR_ACCENT) {
+        loginButton = styledButton(getString(R.string.login_button), COLOR_ACCENT) {
             performLogin()
         }
         loginStatusText = TextView(this).apply {
@@ -227,11 +240,49 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(10), 0, 0)
         }
 
+        val settingsStore = AppSettingsStore(this)
+        val currentLang = settingsStore.load().language
+        val langToggle = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            listOf(AppSettingsStore.LANG_KO to "한국어", AppSettingsStore.LANG_EN to "English").forEachIndexed { idx, (code, nativeName) ->
+                val selected = currentLang == code
+                addView(TextView(this@MainActivity).apply {
+                    text = nativeName
+                    textSize = 12f
+                    setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                    setTextColor(if (selected) Color.WHITE else COLOR_MUTED)
+                    background = roundedBg(if (selected) COLOR_ACCENT else COLOR_SURFACE, 8)
+                    setPadding(dp(10), dp(6), dp(10), dp(6))
+                    isClickable = true
+                    isFocusable = true
+                    contentDescription = if (selected) getString(R.string.common_selected_a11y, nativeName) else nativeName
+                    setOnClickListener {
+                        if (settingsStore.load().language != code) {
+                            settingsStore.update { it.copy(language = code) }
+                            AppStrings.init(this@MainActivity)
+                            PushManager.ensureChannel(this@MainActivity)
+                            VoiceSessionService.onLanguageChanged(this@MainActivity)
+                            recreate()
+                        }
+                    }
+                }, LinearLayout.LayoutParams(WRAP, WRAP).apply {
+                    if (idx > 0) marginStart = dp(6)
+                })
+            }
+        }
         val logo = android.widget.ImageView(this).apply {
             setImageResource(R.mipmap.ic_backspace)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        card.addView(logo, LinearLayout.LayoutParams(dp(56), dp(56)).apply { bottomMargin = dp(12) })
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(logo, LinearLayout.LayoutParams(dp(56), dp(56)))
+            addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 1f))
+            addView(langToggle, LinearLayout.LayoutParams(WRAP, WRAP))
+        }
+        card.addView(topRow, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(12) })
         card.addView(title)
         card.addView(subtitle)
         card.addView(usernameInput, LinearLayout.LayoutParams(MATCH, WRAP))
@@ -288,6 +339,15 @@ class MainActivity : AppCompatActivity() {
                 dmChat.refreshNotificationState()
                 chatPane?.refreshNotificationState()
             } },
+            onIncomingMessageSound = { ev -> runOnUiThread {
+                if (session == null || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@runOnUiThread
+                val convType = if (ev.isDm) "dm" else "channel"
+                if (ActiveConversationTracker.isViewing(convType, ev.conversationId)) return@runOnUiThread
+                val settings = AppSettingsStore(this).load()
+                if (ev.isDm || ev.mentionsSelf || settings.messageSoundAllChannels) {
+                    AppSoundPlayer.play(this, AppSoundPlayer.SoundEffect.MESSAGE)
+                }
+            } },
             onRetry = { runOnUiThread {
                 if (session != null && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && dmRetry?.isActive != true) {
                     dmRetry = lifecycleScope.launch {
@@ -304,6 +364,7 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         ActiveConversationTracker.setForeground(true)
+        syncPipParams()
         session?.token?.let {
             dmConnection.start(it)
             PushManager.syncRegistration(applicationContext, it)
@@ -312,10 +373,69 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         ActiveConversationTracker.setForeground(false)
-        if (::activeVoicePane.isInitialized) activeVoicePane.releaseRenderers()
-        dmRetry?.cancel()
-        dmConnection.stop()
+        if (::settingsPane.isInitialized) settingsPane.onHostStop()
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        if (!inPip) {
+            if (::activeVoicePane.isInitialized) activeVoicePane.releaseRenderers()
+            dmRetry?.cancel()
+            dmConnection.stop()
+        }
         super.onStop()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && canEnterActiveVoicePip()) {
+            enterActiveVoicePip()
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (::mainContainer.isInitialized) {
+            val pad = if (isInPictureInPictureMode) 0 else dp(10)
+            mainContainer.setPadding(pad, pad, pad, pad)
+        }
+        if (::activeVoicePane.isInitialized) {
+            activeVoicePane.setPipMode(isInPictureInPictureMode)
+        }
+        renderVoiceBar()
+        renderActiveVoice()
+    }
+
+    private fun supportsPip(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+    private fun canEnterActiveVoicePip(): Boolean {
+        if (!supportsPip()) return false
+        if (!AppSettingsStore(this).load().pipEnabled) return false
+        if (!::activeVoicePane.isInitialized || activeVoicePane.visibility != View.VISIBLE) return false
+        return voiceState.phase == VoicePhase.CONNECTED || voiceState.phase == VoicePhase.RECONNECTING
+    }
+
+    private fun buildPipParams(): PictureInPictureParams? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
+        val hasShares = voiceState.screenShareTiles.isNotEmpty()
+        val ratio = if (hasShares) Rational(16, 9) else Rational(4, 3)
+        val builder = PictureInPictureParams.Builder().setAspectRatio(ratio)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            builder.setAutoEnterEnabled(canEnterActiveVoicePip())
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    private fun syncPipParams() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !supportsPip()) return
+        val params = buildPipParams() ?: return
+        runCatching { setPictureInPictureParams(params) }
+    }
+
+    private fun enterActiveVoicePip() {
+        if (!canEnterActiveVoicePip() || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val params = buildPipParams() ?: return
+        runCatching { enterPictureInPictureMode(params) }
     }
 
     override fun onDestroy() {
@@ -328,7 +448,7 @@ class MainActivity : AppCompatActivity() {
         val groupDms = dmEntries.filter { it.isGroup }.map {
             HomeGroupDm(
                 id = it.dmId,
-                name = it.peerName.ifBlank { "그룹 메시지" },
+                name = it.peerName.ifBlank { getString(R.string.common_group_dm) },
                 memberCount = (it.peerIds.size + 1).coerceAtLeast(2),
                 unread = it.unreadCount > 0,
             )
@@ -375,7 +495,7 @@ class MainActivity : AppCompatActivity() {
                     if (reqId != notifOpenReqId || session?.token != current.token) return@launch
                     val matched = dms?.firstOrNull { it.id == target.conversationId }
                     if (matched == null) {
-                        android.widget.Toast.makeText(this@MainActivity, "대화에 접근할 수 없습니다", android.widget.Toast.LENGTH_SHORT).show()
+                        android.widget.Toast.makeText(this@MainActivity, getString(R.string.nav_dm_inaccessible), android.widget.Toast.LENGTH_SHORT).show()
                         return@launch
                     }
                     val profile = if (!matched.isGroup) {
@@ -402,7 +522,7 @@ class MainActivity : AppCompatActivity() {
                     if (reqId != notifOpenReqId || session?.token != current.token) return@launch
                     val channel = detail?.channels?.firstOrNull { it.id == target.conversationId }
                     if (channel == null) {
-                        android.widget.Toast.makeText(this@MainActivity, "채널에 접근할 수 없습니다", android.widget.Toast.LENGTH_SHORT).show()
+                        android.widget.Toast.makeText(this@MainActivity, getString(R.string.nav_channel_inaccessible), android.widget.Toast.LENGTH_SHORT).show()
                         return@launch
                     }
                     categories = detail.categories
@@ -431,7 +551,7 @@ class MainActivity : AppCompatActivity() {
                     onRead = { channelId, messageId -> dmConnection.ack(channelId, messageId) },
                 )
             }.onFailure {
-                android.widget.Toast.makeText(this@MainActivity, it.message ?: "대화를 열지 못했습니다", android.widget.Toast.LENGTH_LONG).show()
+                android.widget.Toast.makeText(this@MainActivity, it.message ?: getString(R.string.nav_dm_open_failed), android.widget.Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -465,7 +585,7 @@ class MainActivity : AppCompatActivity() {
             if (request != friendsRequest || session?.token != current.token) return@launch
             friendsLoading = false
             result.onSuccess { friends = it }
-                .onFailure { friendsError = it.message ?: "친구 목록을 불러오지 못했습니다" }
+                .onFailure { friendsError = it.message ?: getString(R.string.nav_friends_load_failed) }
             refreshHomeBadges()
         }
     }
@@ -481,7 +601,7 @@ class MainActivity : AppCompatActivity() {
                 val res = runCatching { BackspaceApi.getIncomingFriendRequests(current.token) }
                 if (!dialog.isShowing || session?.token != current.token || reqId != pendingReqId) return@launch
                 res.onSuccess { pending = it; dialog.setPendingRequests(it, loading = false, busyIds = busyIds) }
-                    .onFailure { dialog.setPendingRequests(pending, loading = false, error = it.message ?: "받은 친구 요청을 불러오지 못했습니다", busyIds = busyIds) }
+                    .onFailure { dialog.setPendingRequests(pending, loading = false, error = it.message ?: getString(R.string.nav_friend_requests_load_failed), busyIds = busyIds) }
             }
         }
         fun respondPending(req: IncomingFriendRequest, accept: Boolean) {
@@ -493,9 +613,9 @@ class MainActivity : AppCompatActivity() {
                 if (res.isSuccess && accept && session?.token == current.token) loadFriends()
                 if (!dialog.isShowing || session?.token != current.token) return@launch
                 res.onSuccess {
-                    android.widget.Toast.makeText(this@MainActivity, if (accept) "친구 요청을 수락했습니다" else "친구 요청을 거절했습니다", android.widget.Toast.LENGTH_SHORT).show()
+                    android.widget.Toast.makeText(this@MainActivity, getString(if (accept) R.string.nav_friend_request_accepted else R.string.nav_friend_request_declined), android.widget.Toast.LENGTH_SHORT).show()
                     loadPending()
-                }.onFailure { dialog.setPendingRequests(pending, loading = false, error = it.message ?: "친구 요청을 처리하지 못했습니다", busyIds = busyIds) }
+                }.onFailure { dialog.setPendingRequests(pending, loading = false, error = it.message ?: getString(R.string.nav_friend_request_action_failed), busyIds = busyIds) }
             }
         }
         dialog = AddFriendDialog(this, { r, a -> respondPending(r, a) }, { loadPending() }) { username ->
@@ -506,9 +626,9 @@ class MainActivity : AppCompatActivity() {
                 dialog.setSending(false)
                 result.onSuccess {
                     dialog.dismiss()
-                    android.widget.Toast.makeText(this@MainActivity, "친구 요청을 보냈습니다", android.widget.Toast.LENGTH_SHORT).show()
+                    android.widget.Toast.makeText(this@MainActivity, getString(R.string.nav_friend_request_sent), android.widget.Toast.LENGTH_SHORT).show()
                 }.onFailure {
-                    dialog.showError(it.message ?: "친구 요청을 보내지 못했습니다")
+                    dialog.showError(it.message ?: getString(R.string.nav_friend_request_send_failed))
                 }
             }
         }
@@ -543,7 +663,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(COLOR_TEXT)
         }
         val settingsBtn = android.widget.ImageButton(this).apply {
-            setImageResource(R.drawable.ic_settings); contentDescription = "설정"
+            setImageResource(R.drawable.ic_settings); contentDescription = getString(R.string.nav_settings)
             background = roundedBg(COLOR_SURFACE, 12); scaleType = android.widget.ImageView.ScaleType.CENTER
             setOnClickListener { session?.let { settingsPane.open(it) } }
         }
@@ -558,7 +678,7 @@ class MainActivity : AppCompatActivity() {
 
         spacesHeader = android.widget.ImageView(this).apply {
             setImageResource(R.mipmap.ic_backspace)
-            contentDescription = "Backspace 친구 홈"
+            contentDescription = getString(R.string.nav_friend_home_desc)
             isFocusable = true
             background = roundedBg(COLOR_SURFACE, 15)
             clipToOutline = true
@@ -574,7 +694,7 @@ class MainActivity : AppCompatActivity() {
         spacesScroll.addView(spacesRow, ViewGroup.LayoutParams(MATCH, WRAP))
 
         spaceTitle = TextView(this).apply {
-            text = "스페이스"
+            text = getString(R.string.nav_space_default)
             textSize = 23f
             setTypeface(null, Typeface.BOLD)
             setTextColor(COLOR_TEXT)
@@ -582,7 +702,7 @@ class MainActivity : AppCompatActivity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
         val search = EditText(this).apply {
-            hint = "채널 검색"
+            hint = getString(R.string.nav_search_channels_hint)
             isSingleLine = true
             setTextColor(COLOR_TEXT)
             setHintTextColor(COLOR_MUTED)
@@ -603,7 +723,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(search, LinearLayout.LayoutParams(0, WRAP, 1f))
-            addView(styledButton("초대", COLOR_ACCENT, ::shareSpaceInvite), LinearLayout.LayoutParams(WRAP, WRAP).apply {
+            addView(styledButton(getString(R.string.nav_invite), COLOR_ACCENT, ::shareSpaceInvite), LinearLayout.LayoutParams(WRAP, WRAP).apply {
                 marginStart = dp(8)
             })
         }
@@ -635,10 +755,10 @@ class MainActivity : AppCompatActivity() {
         val voiceButtons = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
-        muteButton = styledButton("음소거", COLOR_SURFACE) {
+        muteButton = styledButton(getString(R.string.voice_mute), COLOR_SURFACE) {
             VoiceSessionService.toggleMute(this)
         }
-        leaveButton = styledButton("나가기", COLOR_DANGER) {
+        leaveButton = styledButton(getString(R.string.voice_leave), COLOR_DANGER) {
             leaveActiveVoice()
         }
         voiceButtons.addView(muteButton, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = dp(8) })
@@ -732,6 +852,17 @@ class MainActivity : AppCompatActivity() {
                     settingsMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 }
             },
+            onRequestCameraPermission = {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                    settingsPane.onCameraPermissionResult(true)
+                } else {
+                    settingsCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                }
+            },
+            onPipSettingChanged = {
+                syncPipParams()
+                renderActiveVoice()
+            },
         )
         content.addView(settingsPane, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         activeVoicePane = ActiveVoicePane(
@@ -739,10 +870,14 @@ class MainActivity : AppCompatActivity() {
             onToggleMute = { VoiceSessionService.toggleMute(this) },
             onHangUp = { leaveActiveVoice() },
             onOpenChat = { openActiveVoiceChat() },
-            onVisibilityChanged = { renderVoiceBar() },
+            onVisibilityChanged = {
+                renderVoiceBar()
+                syncPipParams()
+            },
             onRemoteAudioMixChanged = { volumeKey, trackType, volumePercent, muted ->
                 VoiceSessionService.setRemoteAudioMix(this, volumeKey, trackType, volumePercent, muted)
             },
+            onEnterPip = if (supportsPip()) ::enterActiveVoicePip else null,
         )
         content.addView(activeVoicePane, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         container.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { topMargin = dp(6) })
@@ -762,6 +897,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     renderVoiceBar()
                     renderActiveVoice()
+                    syncPipParams()
                     updateRoomSheet()
                     renderChannels()
                 }
@@ -795,11 +931,11 @@ class MainActivity : AppCompatActivity() {
         val user = usernameInput.text.toString().trim()
         val pass = passwordInput.text.toString()
         if (user.isBlank() || pass.isBlank()) {
-            loginStatusText.text = "아이디와 비밀번호를 입력하세요"
+            loginStatusText.text = getString(R.string.login_empty_error)
             return
         }
         loginButton.isEnabled = false
-        loginStatusText.text = "로그인 중..."
+        loginStatusText.text = getString(R.string.login_loading)
         lifecycleScope.launch {
             runCatching { BackspaceApi.login(user, pass) }
                 .onSuccess { auth ->
@@ -816,7 +952,7 @@ class MainActivity : AppCompatActivity() {
                     consumePendingNotificationTarget()
                 }
                 .onFailure { err ->
-                    loginStatusText.text = err.message ?: "로그인에 실패했습니다"
+                    loginStatusText.text = err.message ?: getString(R.string.login_failed)
                 }
             loginButton.isEnabled = true
         }
@@ -836,8 +972,8 @@ class MainActivity : AppCompatActivity() {
                     res.onSuccess { created ->
                         dialog.dismiss()
                         loadSpaces(preferredSpaceId = created.id, openSelectedSpace = true)
-                        android.widget.Toast.makeText(this@MainActivity, "'${created.name}' 스페이스를 만들었습니다", android.widget.Toast.LENGTH_SHORT).show()
-                    }.onFailure { dialog.showError(it.message ?: "스페이스를 만들지 못했습니다") }
+                        android.widget.Toast.makeText(this@MainActivity, getString(R.string.nav_space_created, created.name), android.widget.Toast.LENGTH_SHORT).show()
+                    }.onFailure { dialog.showError(it.message ?: getString(R.string.nav_space_create_failed)) }
                 }
             },
             onJoin = { rawInvite ->
@@ -851,12 +987,12 @@ class MainActivity : AppCompatActivity() {
                             is BackspaceApi.SpaceJoinResult.Joined -> {
                                 dialog.dismiss()
                                 loadSpaces(preferredSpaceId = outcome.space.id, openSelectedSpace = true)
-                                android.widget.Toast.makeText(this@MainActivity, "'${outcome.space.name}' 스페이스에 참가했습니다", android.widget.Toast.LENGTH_SHORT).show()
+                                android.widget.Toast.makeText(this@MainActivity, getString(R.string.nav_space_joined, outcome.space.name), android.widget.Toast.LENGTH_SHORT).show()
                             }
                             is BackspaceApi.SpaceJoinResult.RequestRequired -> dialog.showJoinRequestForm(outcome.spaceId)
-                            BackspaceApi.SpaceJoinResult.RequestPending -> dialog.showInfo("이미 참가 신청을 보냈습니다. 관리자 승인을 기다려 주세요.")
+                            BackspaceApi.SpaceJoinResult.RequestPending -> dialog.showInfo(getString(R.string.nav_space_join_pending))
                         }
-                    }.onFailure { dialog.showError(it.message ?: "스페이스에 참가하지 못했습니다") }
+                    }.onFailure { dialog.showError(it.message ?: getString(R.string.nav_space_join_failed)) }
                 }
             },
             onRequestJoin = { spaceId, message ->
@@ -867,8 +1003,8 @@ class MainActivity : AppCompatActivity() {
                     dialog.setBusy(false)
                     res.onSuccess {
                         dialog.dismiss()
-                        android.widget.Toast.makeText(this@MainActivity, "참가 신청을 보냈습니다", android.widget.Toast.LENGTH_SHORT).show()
-                    }.onFailure { dialog.showError(it.message ?: "참가 신청을 보내지 못했습니다") }
+                        android.widget.Toast.makeText(this@MainActivity, getString(R.string.nav_space_join_request_sent), android.widget.Toast.LENGTH_SHORT).show()
+                    }.onFailure { dialog.showError(it.message ?: getString(R.string.nav_space_join_request_failed)) }
                 }
             },
         )
@@ -879,7 +1015,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadSpaces(preferredSpaceId: String?, openSelectedSpace: Boolean) {
         val current = session ?: return; val reqId = ++spacesReqId
-        statusBannerText.text = "스페이스 불러오는 중..."
+        statusBannerText.text = getString(R.string.nav_loading_spaces)
         lifecycleScope.launch {
             runCatching { BackspaceApi.getSpaces(current.token) }
                 .onSuccess { list ->
@@ -898,11 +1034,11 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         detailReqId++; categories = emptyList(); channels = emptyList(); channelsLoading = false; channelsError = null; chatPane?.close()
                         renderChannels()
-                        statusBannerText.text = "참여 가능한 스페이스가 없습니다"
+                        statusBannerText.text = getString(R.string.nav_no_spaces)
                     }
                 }
                 .onFailure { err ->
-                    if (reqId == spacesReqId && session?.token == current.token) statusBannerText.text = err.message ?: "스페이스 목록 조회 실패"
+                    if (reqId == spacesReqId && session?.token == current.token) statusBannerText.text = err.message ?: getString(R.string.nav_load_spaces_failed)
                 }
         }
     }
@@ -910,7 +1046,7 @@ class MainActivity : AppCompatActivity() {
     private fun loadVoiceChannels(spaceId: String) {
         val current = session ?: return; val reqId = ++detailReqId
         if (chatPane?.spaceId != null && chatPane?.spaceId != spaceId) chatPane?.close()
-        channelsLoading = true; channelsError = null; statusBannerText.text = "채널 불러오는 중..."; renderChannels()
+        channelsLoading = true; channelsError = null; statusBannerText.text = getString(R.string.nav_loading_channels); renderChannels()
         lifecycleScope.launch {
             runCatching { BackspaceApi.getSpaceDetail(current.token, spaceId) }
                 .onSuccess { detail ->
@@ -920,12 +1056,12 @@ class MainActivity : AppCompatActivity() {
                         spaceMemberNamesBySpace[spaceId] = detail.members.associate { it.userId to it.name }
                         renderChannels(); updateRoomSheet(); renderVoiceBar(); renderActiveVoice()
                     }
-                    statusBannerText.text = if (channels.isEmpty()) "접근 가능한 채널이 없습니다" else "텍스트 ${channels.count { it.isText }}개 · 음성 ${channels.count { !it.isText }}개"
-                    chatPane?.currentId()?.let { id -> channels.firstOrNull { it.id == id }?.let { chatPane?.sync(current.token, it) } ?: run { chatPane?.close(); statusBannerText.text = "선택한 채널에 더 이상 접근할 수 없습니다" } }
+                    statusBannerText.text = if (channels.isEmpty()) getString(R.string.nav_no_accessible_channels) else getString(R.string.nav_channel_counts, channels.count { it.isText }, channels.count { !it.isText })
+                    chatPane?.currentId()?.let { id -> channels.firstOrNull { it.id == id }?.let { chatPane?.sync(current.token, it) } ?: run { chatPane?.close(); statusBannerText.text = getString(R.string.nav_channel_lost_access) } }
                 }
                 .onFailure { err ->
                     if (reqId != detailReqId || selectedSpaceId != spaceId || session?.token != current.token) return@onFailure
-                    channelsLoading = false; channelsError = err.message ?: "채널 목록 조회 실패"; statusBannerText.text = channelsError; renderChannels()
+                    channelsLoading = false; channelsError = err.message ?: getString(R.string.nav_load_channels_failed); statusBannerText.text = channelsError; renderChannels()
                 }
         }
     }
@@ -933,7 +1069,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderSpaces() {
         val ctx = this
         spacesRow.removeAllViews()
-        spaceTitle.text = spaces.firstOrNull { it.id == selectedSpaceId }?.name ?: "스페이스"
+        spaceTitle.text = spaces.firstOrNull { it.id == selectedSpaceId }?.name ?: getString(R.string.nav_space_default)
         val lavenderAccent = android.graphics.Color.parseColor("#C4B5FD")
         val selectedFill = android.graphics.Color.parseColor("#3B3165")
         val idleFill = android.graphics.Color.parseColor("#252530")
@@ -1005,7 +1141,7 @@ class MainActivity : AppCompatActivity() {
                 isClickable = true
                 isFocusable = true
                 isSelected = selected
-                contentDescription = if (selected) "${space.name}, 선택됨" else space.name
+                contentDescription = if (selected) getString(R.string.common_selected_a11y, space.name) else space.name
                 accessibilityDelegate = object : View.AccessibilityDelegate() {
                     override fun onInitializeAccessibilityNodeInfo(
                         host: View,
@@ -1069,7 +1205,7 @@ class MainActivity : AppCompatActivity() {
             )
             isClickable = true
             isFocusable = true
-            contentDescription = "스페이스 추가"
+            contentDescription = getString(R.string.nav_add_space_desc)
             accessibilityDelegate = object : View.AccessibilityDelegate() {
                 override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
                     super.onInitializeAccessibilityNodeInfo(host, info)
@@ -1151,9 +1287,9 @@ class MainActivity : AppCompatActivity() {
                     type = "text/plain"
                     putExtra(android.content.Intent.EXTRA_TEXT, url)
                 }
-                startActivity(android.content.Intent.createChooser(share, "스페이스 초대"))
+                startActivity(android.content.Intent.createChooser(share, getString(R.string.nav_invite_chooser_title)))
             }.onFailure {
-                android.widget.Toast.makeText(this@MainActivity, "초대 링크를 만들 수 없습니다. 초대 권한을 확인하세요.", android.widget.Toast.LENGTH_LONG).show()
+                android.widget.Toast.makeText(this@MainActivity, getString(R.string.nav_invite_create_failed), android.widget.Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -1165,7 +1301,7 @@ class MainActivity : AppCompatActivity() {
                 selectedSpaceId?.let(::loadVoiceChannels)
             }) return
         if (visible.isEmpty()) {
-            channelsList.addView(sectionLabel("검색 결과가 없습니다"))
+            channelsList.addView(sectionLabel(getString(R.string.nav_search_empty)))
             return
         }
         groupChannels(categories, visible).forEach { (category, channel) ->
@@ -1198,10 +1334,10 @@ class MainActivity : AppCompatActivity() {
                     compoundDrawablePadding = dp(10)
                 }
                 contentDescription = when {
-                    item.isText -> "${item.name}, 텍스트 채널"
-                    active -> "${item.name}, 음성 채널, 참여 중"
-                    occupants.isNotEmpty() -> "${item.name}, 음성 채널, 참여자 ${occupants.size}명: ${occupants.joinToString(", ")}"
-                    else -> "${item.name}, 음성 채널"
+                    item.isText -> getString(R.string.nav_text_channel_desc, item.name)
+                    active -> getString(R.string.nav_voice_channel_active_desc, item.name)
+                    occupants.isNotEmpty() -> getString(R.string.nav_voice_channel_occupants_desc, item.name, occupants.size, occupants.joinToString(", "))
+                    else -> getString(R.string.nav_voice_channel_desc, item.name)
                 }
             }
             channelsList.addView(row, LinearLayout.LayoutParams(MATCH, WRAP).apply {
@@ -1209,7 +1345,7 @@ class MainActivity : AppCompatActivity() {
             })
             if (occupants.isNotEmpty()) {
                 val sub = TextView(this).apply {
-                    text = "참여 중 (${occupants.size}) · ${occupants.joinToString(", ")}"
+                    text = getString(R.string.nav_voice_channel_occupants_sub, occupants.size, occupants.joinToString(", "))
                     textSize = 12f
                     maxLines = 1
                     ellipsize = android.text.TextUtils.TruncateAt.END
@@ -1229,22 +1365,21 @@ class MainActivity : AppCompatActivity() {
         }
         voiceCard.visibility = View.VISIBLE
         val statusLabel = when (voiceState.phase) {
-            VoicePhase.CONNECTING -> "연결 중"
-            VoicePhase.CONNECTED -> if (voiceState.muted) "연결됨 (음소거)" else "연결됨"
-            VoicePhase.RECONNECTING -> "재연결 중"
-            VoicePhase.ERROR -> "오류"
+            VoicePhase.CONNECTING -> getString(R.string.voice_badge_connecting)
+            VoicePhase.CONNECTED -> getString(if (voiceState.muted) R.string.voice_bar_connected_muted else R.string.voice_bar_connected)
+            VoicePhase.RECONNECTING -> getString(R.string.voice_badge_reconnecting)
+            VoicePhase.ERROR -> getString(R.string.voice_bar_error)
             VoicePhase.IDLE -> ""
         }
-        voiceTitleText.text = "${voiceState.channelName ?: "음성 채널"} · $statusLabel  ↗"
+        voiceTitleText.text = "${voiceState.channelName ?: getString(R.string.voice_channel_default)} · $statusLabel  ↗"
         val names = resolvedActiveParticipantNames().ifEmpty { voiceState.participants }
         val detail = buildString {
             if (names.isNotEmpty()) {
-                append("참여자: ")
-                append(names.joinToString(", "))
+                append(getString(R.string.voice_bar_participants, names.joinToString(", ")))
             }
             if (voiceState.screenShareTiles.isNotEmpty()) {
                 if (isNotEmpty()) append(" · ")
-                append("화면 공유 ${voiceState.screenShareTiles.size}개")
+                append(getString(R.string.voice_bar_screen_shares, voiceState.screenShareTiles.size))
             }
             voiceState.message?.takeIf { it.isNotBlank() }?.let {
                 if (isNotEmpty()) append("\n")
@@ -1252,8 +1387,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
         voiceDetailText.text = detail
-        muteButton.text = if (voiceState.muted) "음소거 해제" else "음소거"
-        leaveButton.text = if (voiceState.phase == VoicePhase.ERROR) "닫기" else "나가기"
+        muteButton.text = getString(if (voiceState.muted) R.string.voice_unmute else R.string.voice_mute)
+        leaveButton.text = getString(if (voiceState.phase == VoicePhase.ERROR) R.string.common_close else R.string.voice_leave)
         val connected = voiceState.phase == VoicePhase.CONNECTED || voiceState.phase == VoicePhase.RECONNECTING
         muteButton.isEnabled = connected
     }
@@ -1276,6 +1411,7 @@ class MainActivity : AppCompatActivity() {
             screenShares = resolvedShares,
             prejoinNames = prejoin,
             canOpenChat = resolveActiveVoiceTarget() != null,
+            canEnterPip = canEnterActiveVoicePip(),
         )
     }
 
@@ -1334,10 +1470,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun resolvedActiveParticipantNames(): List<String> =
-        resolvedActiveParticipantTiles().map { if (it.isLocal) "${it.name} (나)" else it.name }
+        resolvedActiveParticipantTiles().map { if (it.isLocal) getString(R.string.common_me_suffix, it.name) else it.name }
 
     private fun requestJoinVoice(channel: ChannelItem) {
-        if (!channel.can(ChannelItem.CONNECT)) { statusBannerText.text = "이 음성 채널에 접속할 권한이 없습니다"; return }
+        if (!channel.can(ChannelItem.CONNECT)) { statusBannerText.text = getString(R.string.nav_voice_no_connect_permission); return }
         val needed = mutableListOf<String>()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             needed.add(Manifest.permission.RECORD_AUDIO)

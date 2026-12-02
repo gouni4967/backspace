@@ -23,6 +23,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import com.backspace.mobile.data.AppSettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -79,13 +80,14 @@ object ApkInstaller {
     private val activeActivityRef = AtomicReference<WeakReference<AppCompatActivity>?>(null)
 
     fun install(activity: AppCompatActivity, downloadUrl: String, versionCode: Int) {
+        val locCtx = AppSettingsStore.localizedContext(activity)
         val initialUrl = downloadUrl.toHttpUrlOrNull()
         if (initialUrl == null || !isAllowedInitialUrl(initialUrl) || versionCode <= 0) {
-            showToast(activity, "유효하지 않은 업데이트 정보입니다.")
+            showToast(activity, locCtx.getString(R.string.apk_invalid_info))
             return
         }
         if (!activity.packageManager.canRequestPackageInstalls()) {
-            showToast(activity, "출처를 알 수 없는 앱 설치 권한을 허용한 뒤 다시 눌러 주세요.")
+            showToast(activity, locCtx.getString(R.string.apk_install_permission_needed))
             val intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}"))
             runCatching { activity.startActivity(intent) }.onFailure {
                 runCatching { activity.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
@@ -95,11 +97,11 @@ object ApkInstaller {
         val appContext = activity.applicationContext
         val installed = getInstalledPackageInfo(appContext)
         if (installed != null && versionCode.toLong() <= installed.versionCodeCompat()) {
-            showToast(activity, "이미 최신 버전입니다.")
+            showToast(activity, locCtx.getString(R.string.apk_already_latest))
             return
         }
         if (!inProgress.compareAndSet(false, true)) {
-            showToast(activity, "이미 업데이트를 진행 중입니다.")
+            showToast(activity, locCtx.getString(R.string.apk_already_in_progress))
             return
         }
 
@@ -118,12 +120,12 @@ object ApkInstaller {
                     cacheDir.listFiles()?.forEach { runCatching { it.delete() } }
                     val apkFile = File(cacheDir, "update-$versionCode-${System.currentTimeMillis()}.apk")
                     try {
-                        downloadApk(initialUrl, apkFile) { downloaded, total ->
+                        downloadApk(locCtx, initialUrl, apkFile) { downloaded, total ->
                             updateProgress(activity, ui, downloaded, total)
                         }
-                        updateStage(activity, ui, "업데이트 검증 중...")
-                        validateApk(appContext, apkFile, versionCode)
-                        updateStage(activity, ui, "설치 준비 중...")
+                        updateStage(activity, ui, locCtx.getString(R.string.apk_stage_verifying))
+                        validateApk(appContext, locCtx, apkFile, versionCode)
+                        updateStage(activity, ui, locCtx.getString(R.string.apk_stage_preparing))
                         commitInstallSession(appContext, apkFile)
                     } finally {
                         runCatching { apkFile.delete() }
@@ -134,7 +136,7 @@ object ApkInstaller {
             } catch (t: Throwable) {
                 if (isActive) {
                     Log.e(TAG, "Self-update failed", t)
-                    val msg = (t as? SecurityException)?.message ?: "업데이트에 실패했습니다. 잠시 후 다시 시도해 주세요."
+                    val msg = (t as? SecurityException)?.message ?: locCtx.getString(R.string.apk_update_failed)
                     showToast(appContext, msg)
                 }
             } finally {
@@ -152,19 +154,20 @@ object ApkInstaller {
 
     internal fun showInstallNotification(context: Context, sessionId: Int, confirmIntent: Intent) {
         val appContext = context.applicationContext
+        val locCtx = AppSettingsStore.localizedContext(appContext)
         val manager = appContext.getSystemService(NotificationManager::class.java) ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             appContext.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            showToast(appContext, "설치 확인을 위해 앱으로 돌아와 다시 시도해 주세요.")
+            showToast(appContext, locCtx.getString(R.string.apk_notif_return_to_app))
             return
         }
         if (!manager.areNotificationsEnabled()) {
-            showToast(appContext, "알림이 꺼져 있습니다. 앱으로 돌아와 다시 시도해 주세요.")
+            showToast(appContext, locCtx.getString(R.string.apk_notif_disabled))
             return
         }
         manager.createNotificationChannel(
-            NotificationChannel(NOTIFICATION_CHANNEL_ID, "앱 업데이트", NotificationManager.IMPORTANCE_HIGH),
+            NotificationChannel(NOTIFICATION_CHANNEL_ID, locCtx.getString(R.string.apk_notif_channel_name), NotificationManager.IMPORTANCE_HIGH),
         )
         val pendingIntent = PendingIntent.getActivity(
             appContext,
@@ -174,8 +177,8 @@ object ApkInstaller {
         )
         val notification = Notification.Builder(appContext, NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
-            .setContentTitle("앱 업데이트 설치")
-            .setContentText("눌러서 업데이트 설치를 계속하세요.")
+            .setContentTitle(locCtx.getString(R.string.apk_notif_title))
+            .setContentText(locCtx.getString(R.string.apk_notif_text))
             .setCategory(Notification.CATEGORY_STATUS)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
@@ -217,6 +220,7 @@ object ApkInstaller {
     }
 
     private suspend fun downloadApk(
+        locCtx: Context,
         initialUrl: HttpUrl,
         targetFile: File,
         onProgress: (Long, Long) -> Unit,
@@ -231,7 +235,7 @@ object ApkInstaller {
                 call.execute()
             } catch (e: IOException) {
                 if (!currentCoroutineContext().isActive) {
-                    throw CancellationException("다운로드 취소").apply { initCause(e) }
+                    throw CancellationException(locCtx.getString(R.string.apk_download_cancelled)).apply { initCause(e) }
                 }
                 throw e
             }
@@ -239,19 +243,19 @@ object ApkInstaller {
                 val location = response.header("Location")
                 response.close()
                 if (location.isNullOrBlank() || redirects >= MAX_REDIRECTS) {
-                    throw IOException("리다이렉트 처리에 실패했습니다.")
+                    throw IOException(locCtx.getString(R.string.apk_redirect_failed))
                 }
-                val nextUrl = currentUrl.resolve(location) ?: throw IOException("잘못된 리다이렉트 URL입니다.")
-                if (!isAllowedRedirectUrl(nextUrl)) throw SecurityException("허용되지 않은 다운로드 경로입니다.")
+                val nextUrl = currentUrl.resolve(location) ?: throw IOException(locCtx.getString(R.string.apk_redirect_invalid))
+                if (!isAllowedRedirectUrl(nextUrl)) throw SecurityException(locCtx.getString(R.string.apk_redirect_blocked))
                 currentUrl = nextUrl
                 redirects++
                 continue
             }
             response.use { finalResponse ->
                 if (!finalResponse.isSuccessful) throw IOException("HTTP ${finalResponse.code}")
-                val body = finalResponse.body ?: throw IOException("빈 응답입니다.")
+                val body = finalResponse.body ?: throw IOException(locCtx.getString(R.string.apk_empty_response))
                 val total = body.contentLength()
-                if (total > MAX_APK_BYTES) throw IOException("APK 크기가 허용 한도를 초과했습니다.")
+                if (total > MAX_APK_BYTES) throw IOException(locCtx.getString(R.string.apk_too_large))
 
                 var readTotal = 0L
                 var lastPct = -1
@@ -264,7 +268,7 @@ object ApkInstaller {
                             val n = input.read(buf)
                             if (n < 0) break
                             readTotal += n
-                            if (readTotal > MAX_APK_BYTES) throw IOException("APK 크기가 허용 한도를 초과했습니다.")
+                            if (readTotal > MAX_APK_BYTES) throw IOException(locCtx.getString(R.string.apk_too_large))
                             output.write(buf, 0, n)
                             if (total > 0L) {
                                 val pct = ((readTotal * 100L) / total).toInt().coerceIn(0, 100)
@@ -281,7 +285,7 @@ object ApkInstaller {
                     }
                 }
                 if (readTotal <= 0L || (total > 0L && readTotal != total)) {
-                    throw IOException("다운로드가 불완전합니다.")
+                    throw IOException(locCtx.getString(R.string.apk_incomplete))
                 }
                 onProgress(readTotal, total)
             }
@@ -289,17 +293,17 @@ object ApkInstaller {
         }
     }
 
-    private fun validateApk(context: Context, apkFile: File, expectedVersionCode: Int) {
-        val installed = getInstalledPackageInfo(context) ?: throw IOException("설치된 앱 정보를 확인할 수 없습니다.")
-        val archive = getArchivePackageInfo(context, apkFile.absolutePath) ?: throw IOException("APK를 분석할 수 없습니다.")
-        if (archive.packageName != context.packageName) throw SecurityException("앱 패키지 ID가 일치하지 않습니다.")
+    private fun validateApk(context: Context, locCtx: Context, apkFile: File, expectedVersionCode: Int) {
+        val installed = getInstalledPackageInfo(context) ?: throw IOException(locCtx.getString(R.string.apk_installed_info_missing))
+        val archive = getArchivePackageInfo(context, apkFile.absolutePath) ?: throw IOException(locCtx.getString(R.string.apk_parse_failed))
+        if (archive.packageName != context.packageName) throw SecurityException(locCtx.getString(R.string.apk_package_mismatch))
         val candidateVersion = archive.versionCodeCompat()
         if (candidateVersion != expectedVersionCode.toLong() || candidateVersion <= installed.versionCodeCompat()) {
-            throw SecurityException("APK 버전이 요청된 업데이트 버전과 일치하지 않습니다.")
+            throw SecurityException(locCtx.getString(R.string.apk_version_mismatch))
         }
         val installedDigests = installed.signingCertDigests()
         if (installedDigests.isEmpty() || archive.signingCertDigests() != installedDigests) {
-            throw SecurityException("APK 서명 인증서가 일치하지 않습니다.")
+            throw SecurityException(locCtx.getString(R.string.apk_cert_mismatch))
         }
     }
 
@@ -394,7 +398,7 @@ object ApkInstaller {
 
     private fun createProgressDialog(activity: AppCompatActivity, onCancel: () -> Unit): ProgressUi {
         val d = activity.resources.displayMetrics.density
-        val msg = TextView(activity).apply { text = "업데이트 다운로드 중..." }
+        val msg = TextView(activity).apply { text = activity.getString(R.string.apk_downloading) }
         val bar = ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             isIndeterminate = true
@@ -410,10 +414,10 @@ object ApkInstaller {
             addView(bar)
         }
         val dialog = AlertDialog.Builder(activity)
-            .setTitle("앱 업데이트")
+            .setTitle(activity.getString(R.string.apk_notif_channel_name))
             .setView(box)
             .setCancelable(false)
-            .setNegativeButton("취소") { _, _ -> onCancel() }
+            .setNegativeButton(activity.getString(R.string.common_cancel)) { _, _ -> onCancel() }
             .create()
         return ProgressUi(dialog, msg, bar)
     }
@@ -425,10 +429,11 @@ object ApkInstaller {
                 val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
                 ui.bar.isIndeterminate = false
                 ui.bar.progress = pct
-                ui.message.text = "업데이트 다운로드 중... ($pct%)"
+                ui.message.text = activity.getString(R.string.apk_downloading_percent, pct)
             } else {
                 ui.bar.isIndeterminate = true
-                ui.message.text = String.format(Locale.US, "업데이트 다운로드 중... (%.1f MB)", downloaded / (1024.0 * 1024.0))
+                val mb = String.format(Locale.US, "%.1f", downloaded / (1024.0 * 1024.0))
+                ui.message.text = activity.getString(R.string.apk_downloading_mb, mb)
             }
         }
     }
@@ -445,6 +450,8 @@ object ApkInstaller {
 class ApkInstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != ApkInstaller.ACTION_INSTALL_STATUS) return
+        AppStrings.init(context)
+        val locCtx = AppSettingsStore.localizedContext(context)
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         val sessionId = intent.getIntExtra(
             PackageInstaller.EXTRA_SESSION_ID,
@@ -469,24 +476,24 @@ class ApkInstallReceiver : BroadcastReceiver() {
             }
             PackageInstaller.STATUS_SUCCESS -> {
                 ApkInstaller.cancelInstallNotification(context, sessionId)
-                ApkInstaller.showToast(context, "업데이트가 완료되었습니다.")
+                ApkInstaller.showToast(context, locCtx.getString(R.string.apk_install_complete))
             }
             PackageInstaller.STATUS_FAILURE_ABORTED -> {
                 ApkInstaller.cancelInstallNotification(context, sessionId)
                 abandonSession(context, sessionId)
-                ApkInstaller.showToast(context, "업데이트 설치가 취소되었습니다.")
+                ApkInstaller.showToast(context, locCtx.getString(R.string.apk_install_aborted))
             }
             else -> {
                 ApkInstaller.cancelInstallNotification(context, sessionId)
                 abandonSession(context, sessionId)
                 Log.e(ApkInstaller.TAG, "Install failed (status=$status): $statusMessage")
-                val msg = when (status) {
-                    PackageInstaller.STATUS_FAILURE_STORAGE -> "저장 공간이 부족하여 업데이트를 설치할 수 없습니다."
-                    PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> "이 기기와 호환되지 않는 업데이트입니다."
-                    PackageInstaller.STATUS_FAILURE_CONFLICT -> "기존 앱과 충돌하여 업데이트를 설치할 수 없습니다."
-                    PackageInstaller.STATUS_FAILURE_BLOCKED -> "기기 정책에 의해 업데이트 설치가 차단되었습니다."
-                    else -> "업데이트 설치에 실패했습니다."
-                }
+                val msg = locCtx.getString(when (status) {
+                    PackageInstaller.STATUS_FAILURE_STORAGE -> R.string.apk_install_storage
+                    PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> R.string.apk_install_incompatible
+                    PackageInstaller.STATUS_FAILURE_CONFLICT -> R.string.apk_install_conflict
+                    PackageInstaller.STATUS_FAILURE_BLOCKED -> R.string.apk_install_blocked
+                    else -> R.string.apk_install_failed
+                })
                 ApkInstaller.showToast(context, msg)
             }
         }

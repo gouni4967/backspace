@@ -7,8 +7,10 @@ import android.text.InputFilter
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -21,15 +23,31 @@ import org.json.JSONObject
 import java.util.Locale
 
 internal class AdminInstanceSettingsView(private val act: AppCompatActivity) : LinearLayout(act) {
+    private enum class Tab(val labelRes: Int) {
+        GENERAL(R.string.admin_section_general),
+        REGISTRATION(R.string.admin_section_registration),
+        FEDERATION(R.string.admin_section_federation),
+        STREAMING(R.string.admin_section_streaming),
+        STORAGE(R.string.admin_section_storage),
+        USERS(R.string.admin_section_users),
+        UPDATES(R.string.admin_section_updates),
+        TELEMETRY(R.string.admin_section_telemetry),
+    }
+
     private var token: String? = null
+    private var currentUserId: String = ""
     private var settings: InstanceAdminSettings? = null
+    private var activeTab: Tab = Tab.GENERAL
     private var syncing = false
     private var busy = false
     private var reqId = 0
 
+    private val tabPills = LinkedHashMap<Tab, TextView>()
+    private val tabPanels = LinkedHashMap<Tab, View>()
+
     private val statusText = txt("", 12f, C_MUTED).apply { visibility = GONE }
-    private val instanceNameInput = field("서버 이름 (1~32자)", 32)
-    private val saveNameBtn = btn("서버 이름 저장", C_ACCENT) { saveInstanceName() }
+    private val instanceNameInput = field(act.getString(R.string.admin_instance_name_hint), 32)
+    private val saveNameBtn = btn(act.getString(R.string.admin_save_name), C_ACCENT) { saveInstanceName() }
     private val discoverySwitch = toggle { onDiscoveryToggled(it) }
     private val directorySwitch = toggle { patchToggle("directoryEnabled", it) }
     private val browseSwitch = toggle { patchToggle("directoryBrowseEnabled", it) }
@@ -40,16 +58,20 @@ internal class AdminInstanceSettingsView(private val act: AppCompatActivity) : L
 
     private val relaySwitch = toggle { patchToggle("federationRelayEnabled", it) }
     private val autoPeerSwitch = toggle { patchToggle("autoAcceptPeering", it) }
-    private val relayTtlInput = numberField("1~365")
-    private val keyRotateInput = numberField("1~365")
-    private val saveFedNumbersBtn = btn("연합 기간 저장", C_ACTIVE, C_ACCENT) { saveFederationNumbers() }
+    private val relayTtlInput = numberField(act.getString(R.string.admin_days_hint))
+    private val keyRotateInput = numberField(act.getString(R.string.admin_days_hint))
+    private val saveFedNumbersBtn = btn(act.getString(R.string.admin_save_fed_numbers), C_ACTIVE, C_ACCENT) { saveFederationNumbers() }
 
-    private val storageSummary = txt("불러오는 중...", 13f, C_MUTED)
-    private val maxUploadInput = numberField("MB (최소 1)")
-    private val saveUploadBtn = btn("업로드 제한 저장", C_ACTIVE, C_ACCENT) { saveMaxUpload() }
+    private val streamingView = AdminStreamingView(act)
 
-    private val updateSummary = txt("불러오는 중...", 13f, C_MUTED)
-    private val checkUpdateBtn = btn("업데이트 다시 확인", C_SURF) { refreshUpdates(force = true) }
+    private val storageSummary = txt(act.getString(R.string.common_loading), 13f, C_MUTED)
+    private val maxUploadInput = numberField(act.getString(R.string.admin_max_upload_hint))
+    private val saveUploadBtn = btn(act.getString(R.string.admin_save_upload), C_ACTIVE, C_ACCENT) { saveMaxUpload() }
+
+    private val usersView = AdminUsersView(act)
+
+    private val updateSummary = txt(act.getString(R.string.common_loading), 13f, C_MUTED)
+    private val checkUpdateBtn = btn(act.getString(R.string.admin_check_updates), C_SURF) { refreshUpdates(force = true) }
 
     private val telemetrySwitch = toggle { toggleTelemetry(it) }
     private val telemetryNote = txt("", 12f, C_MUTED)
@@ -57,74 +79,124 @@ internal class AdminInstanceSettingsView(private val act: AppCompatActivity) : L
     init {
         orientation = VERTICAL
         visibility = GONE
+
+        val tabBarRow = LinearLayout(act).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        Tab.values().forEachIndexed { idx, tab ->
+            val label = act.getString(tab.labelRes)
+            val pill = txt(label, 12.5f, C_TEXT, true).apply {
+                gravity = Gravity.CENTER
+                minHeight = dp(38)
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { selectTab(tab) }
+            }
+            tabPills[tab] = pill
+            tabBarRow.addView(pill, LayoutParams(-2, -2).apply {
+                if (idx > 0) marginStart = dp(6)
+            })
+        }
+        val tabBarScroll = HorizontalScrollView(act).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(tabBarRow, ViewGroup.LayoutParams(-2, -2))
+        }
+        addView(tabBarScroll, lp(0, 12))
         addView(statusText, lp(0, 8))
 
-        addView(sectionTitle("일반"), lp(2, 6))
-        addView(card().apply {
-            addView(txt("서버 이름", 12f, C_MUTED, true))
+        val generalPanel = card().apply {
+            addView(txt(act.getString(R.string.admin_instance_name_label), 12f, C_MUTED, true))
             addView(instanceNameInput, lp(6, 8))
             addView(saveNameBtn, lp(0, 12))
             addView(divider(), lp(0, 12))
-            addView(toggleRow("공간 탐색 허용", "이 서버의 공개 공간을 탐색할 수 있어요.", discoverySwitch))
+            addView(toggleRow(act.getString(R.string.admin_discovery_title), act.getString(R.string.admin_discovery_desc), discoverySwitch))
             addView(divider(), lp(10, 10))
-            addView(toggleRow("디렉터리 등록", "공간 탐색이 켜져 있을 때만 활성화할 수 있어요.", directorySwitch))
+            addView(toggleRow(act.getString(R.string.admin_directory_title), act.getString(R.string.admin_directory_desc), directorySwitch))
             addView(divider(), lp(10, 10))
-            addView(toggleRow("디렉터리 둘러보기", "디렉터리에서 외부 공간을 찾아볼 수 있어요.", browseSwitch))
+            addView(toggleRow(act.getString(R.string.admin_browse_title), act.getString(R.string.admin_browse_desc), browseSwitch))
             addView(divider(), lp(10, 10))
-            addView(toggleRow("지원 카드 표시", "웹 클라이언트에서 지원 카드를 표시해요.", supportCardSwitch))
-        }, lp(0, 14))
+            addView(toggleRow(act.getString(R.string.admin_support_card_title), act.getString(R.string.admin_support_card_desc), supportCardSwitch))
+        }
 
-        addView(sectionTitle("가입"), lp(2, 6))
-        addView(card().apply {
-            addView(toggleRow("신규 가입 허용", "새 계정이 이 서버에 직접 가입할 수 있어요.", regOpenSwitch))
+        val registrationPanel = card().apply {
+            addView(toggleRow(act.getString(R.string.admin_reg_open_title), act.getString(R.string.admin_reg_open_desc), regOpenSwitch))
             addView(divider(), lp(10, 10))
-            addView(toggleRow("연합 가입 허용", "다른 서버의 계정이 연합으로 참가할 수 있어요.", fedRegOpenSwitch))
-        }, lp(0, 14))
+            addView(toggleRow(act.getString(R.string.admin_fed_reg_open_title), act.getString(R.string.admin_fed_reg_open_desc), fedRegOpenSwitch))
+        }
 
-        addView(sectionTitle("연합"), lp(2, 6))
-        addView(card().apply {
-            addView(toggleRow("연합 릴레이 허용", "피어 서버와 이벤트를 중계해요.", relaySwitch))
+        val federationPanel = card().apply {
+            addView(toggleRow(act.getString(R.string.admin_relay_title), act.getString(R.string.admin_relay_desc), relaySwitch))
             addView(divider(), lp(10, 10))
-            addView(toggleRow("피어링 자동 수락", "새 피어링 요청을 자동으로 승인해요.", autoPeerSwitch))
+            addView(toggleRow(act.getString(R.string.admin_auto_peer_title), act.getString(R.string.admin_auto_peer_desc), autoPeerSwitch))
             addView(divider(), lp(10, 10))
-            addView(txt("릴레이 보관 기간 (일, 1~365)", 12f, C_MUTED, true))
+            addView(txt(act.getString(R.string.admin_relay_ttl_label), 12f, C_MUTED, true))
             addView(relayTtlInput, lp(6, 10))
-            addView(txt("키 자동 순환 주기 (일, 1~365)", 12f, C_MUTED, true))
+            addView(txt(act.getString(R.string.admin_key_rotate_label), 12f, C_MUTED, true))
             addView(keyRotateInput, lp(6, 10))
             addView(saveFedNumbersBtn, lp(0, 0))
-        }, lp(0, 14))
+        }
 
-        addView(sectionTitle("저장 공간"), lp(2, 6))
-        addView(card().apply {
+        val storagePanel = card().apply {
             addView(storageSummary)
             addView(divider(), lp(10, 10))
-            addView(txt("최대 업로드 용량 (MB)", 12f, C_MUTED, true))
+            addView(txt(act.getString(R.string.admin_max_upload_label), 12f, C_MUTED, true))
             addView(maxUploadInput, lp(6, 8))
             addView(saveUploadBtn, lp(0, 0))
-        }, lp(0, 14))
+        }
 
-        addView(sectionTitle("업데이트"), lp(2, 6))
-        addView(card().apply {
+        val updatesPanel = card().apply {
             addView(updateSummary)
             addView(checkUpdateBtn, lp(10, 0))
-        }, lp(0, 14))
+        }
 
-        addView(sectionTitle("사용 통계"), lp(2, 6))
-        addView(card().apply {
-            addView(toggleRow("익명 사용 통계 전송", "운영 중인 인스턴스의 익명 집계 핑을 전송해요.", telemetrySwitch))
+        val telemetryPanel = card().apply {
+            addView(toggleRow(act.getString(R.string.admin_telemetry_title), act.getString(R.string.admin_telemetry_desc), telemetrySwitch))
             addView(telemetryNote, lp(6, 0))
-        }, lp(0, 14))
+        }
+
+        tabPanels[Tab.GENERAL] = generalPanel
+        tabPanels[Tab.REGISTRATION] = registrationPanel
+        tabPanels[Tab.FEDERATION] = federationPanel
+        tabPanels[Tab.STREAMING] = streamingView
+        tabPanels[Tab.STORAGE] = storagePanel
+        tabPanels[Tab.USERS] = usersView
+        tabPanels[Tab.UPDATES] = updatesPanel
+        tabPanels[Tab.TELEMETRY] = telemetryPanel
+
+        tabPanels.values.forEach { panel ->
+            addView(panel, lp(0, 14))
+        }
+        renderTabs()
     }
 
     fun reset() {
-        reqId++; token = null; settings = null; busy = false
+        reqId++
+        token = null
+        currentUserId = ""
+        settings = null
+        busy = false
+        activeTab = Tab.GENERAL
         statusText.visibility = GONE
+        streamingView.reset()
+        usersView.reset()
+        renderTabs()
     }
 
-    fun load(authToken: String) {
-        token = authToken; val req = ++reqId; busy = false
-        showStatus("서버 관리 설정을 불러오는 중...", isError = false)
+    fun load(authToken: String, selfUserId: String = "") {
+        token = authToken
+        currentUserId = selfUserId
+        val req = ++reqId
+        busy = false
+        showStatus(act.getString(R.string.admin_loading), isError = false)
         syncEnabled()
+        renderTabs()
+        when (activeTab) {
+            Tab.STREAMING -> streamingView.load(authToken, force = true)
+            Tab.USERS -> usersView.load(authToken, currentUserId, force = true)
+            else -> Unit
+        }
         act.lifecycleScope.launch {
             val sRes = runCatching { BackspaceApi.getInstanceAdminSettings(authToken) }
             val stRes = runCatching { BackspaceApi.getAdminStorageStats(authToken) }
@@ -132,14 +204,40 @@ internal class AdminInstanceSettingsView(private val act: AppCompatActivity) : L
             val telRes = runCatching { BackspaceApi.getAdminTelemetry(authToken) }
             if (req != reqId || token != authToken) return@launch
             sRes.onSuccess { statusText.visibility = GONE; bindSettings(it) }
-                .onFailure { showStatus(it.message ?: "서버 설정을 불러오지 못했습니다.", isError = true) }
+                .onFailure { showStatus(it.message ?: act.getString(R.string.admin_load_settings_failed), isError = true) }
             stRes.onSuccess { bindStorage(it) }
-                .onFailure { storageSummary.text = it.message ?: "저장 공간 통계를 불러오지 못했습니다." }
+                .onFailure { storageSummary.text = it.message ?: act.getString(R.string.admin_load_storage_failed) }
             upRes.onSuccess { bindUpdate(it) }
-                .onFailure { updateSummary.text = it.message ?: "업데이트 상태를 확인하지 못했습니다." }
+                .onFailure { updateSummary.text = it.message ?: act.getString(R.string.admin_load_updates_failed) }
             telRes.onSuccess { bindTelemetry(it) }
-                .onFailure { telemetryNote.text = it.message ?: "사용 통계 상태를 불러오지 못했습니다." }
+                .onFailure { telemetryNote.text = it.message ?: act.getString(R.string.admin_load_telemetry_failed) }
             syncEnabled()
+        }
+    }
+
+    private fun selectTab(tab: Tab) {
+        if (activeTab == tab) return
+        activeTab = tab
+        renderTabs()
+        val auth = token ?: return
+        when (tab) {
+            Tab.STREAMING -> streamingView.load(auth)
+            Tab.USERS -> usersView.load(auth, currentUserId)
+            else -> Unit
+        }
+    }
+
+    private fun renderTabs() {
+        tabPills.forEach { (tab, pill) ->
+            val on = tab == activeTab
+            val label = act.getString(tab.labelRes)
+            pill.isSelected = on
+            pill.contentDescription = if (on) act.getString(R.string.common_selected_a11y, label) else label
+            pill.background = box(if (on) C_ACTIVE else C_SURF, 12, if (on) C_SOFT else C_BORDER)
+            pill.setTextColor(if (on) C_TEXT else C_MUTED)
+        }
+        tabPanels.forEach { (tab, panel) ->
+            panel.visibility = if (tab == activeTab) VISIBLE else GONE
         }
     }
 
@@ -161,22 +259,36 @@ internal class AdminInstanceSettingsView(private val act: AppCompatActivity) : L
     }
 
     private fun bindStorage(s: AdminStorageStats) {
-        storageSummary.text = "전체 파일 ${s.totalFiles}개 (${formatBytes(s.totalSize)})\n고아 파일 ${s.orphanedFiles}개 (${formatBytes(s.orphanedSize)}) · 미연결 ${s.unlinkedAttachments} · 잔여 ${s.danglingAttachments} · 중단 업로드 ${s.staleTusSessions}"
+        storageSummary.text = act.getString(
+            R.string.admin_storage_summary,
+            s.totalFiles,
+            formatBytes(s.totalSize),
+            s.orphanedFiles,
+            formatBytes(s.orphanedSize),
+            s.unlinkedAttachments,
+            s.danglingAttachments,
+            s.staleTusSessions,
+        )
     }
 
     private fun bindUpdate(u: AdminUpdateStatus) {
         val stateLabel = when (u.state) {
-            "up-to-date" -> "최신 버전입니다"
-            "update-available" -> "업데이트 가능 (${u.latestVersion ?: "?"})"
-            else -> if (!u.checkEnabled) "업데이트 확인 비활성화됨" else "상태 확인 불가"
+            "up-to-date" -> act.getString(R.string.admin_update_up_to_date)
+            "update-available" -> act.getString(R.string.admin_update_available, u.latestVersion ?: "?")
+            else -> if (!u.checkEnabled) act.getString(R.string.admin_update_disabled) else act.getString(R.string.admin_update_unknown)
         }
         val commit = u.currentCommit?.take(7)?.let { " ($it)" }.orEmpty()
-        updateSummary.text = "현재 서버: v${u.currentVersion.ifBlank { "?" }}$commit\n$stateLabel"
+        updateSummary.text = act.getString(R.string.admin_update_summary, u.currentVersion.ifBlank { "?" }, commit, stateLabel)
     }
 
     private fun bindTelemetry(t: AdminTelemetryStatus) {
         syncing = true; telemetrySwitch.isChecked = t.enabled; syncing = false
-        telemetryNote.text = if (t.enabled) "활성화됨${t.lastDay?.let { " · 마지막 보고: $it" }.orEmpty()}" else "비활성화됨"
+        telemetryNote.text = if (t.enabled) {
+            val suffix = t.lastDay?.let { act.getString(R.string.admin_telemetry_last_day, it) }.orEmpty()
+            act.getString(R.string.admin_telemetry_enabled, suffix)
+        } else {
+            act.getString(R.string.admin_telemetry_disabled)
+        }
     }
 
     private fun onDiscoveryToggled(enabled: Boolean) {
@@ -188,18 +300,18 @@ internal class AdminInstanceSettingsView(private val act: AppCompatActivity) : L
 
     private fun saveInstanceName() {
         val name = instanceNameInput.text.toString().trim()
-        if (name.length !in 1..32) { showStatus("서버 이름은 1~32자여야 합니다.", isError = true); return }
+        if (name.length !in 1..32) { showStatus(act.getString(R.string.admin_name_length_error), isError = true); return }
         patchSettings(JSONObject().put("instanceName", name))
     }
     private fun saveFederationNumbers() {
         val ttl = relayTtlInput.text.toString().trim().toIntOrNull()
         val rot = keyRotateInput.text.toString().trim().toIntOrNull()
-        if (ttl == null || ttl !in 1..365 || rot == null || rot !in 1..365) { showStatus("기간 값은 1~365 사이의 정수여야 합니다.", isError = true); return }
+        if (ttl == null || ttl !in 1..365 || rot == null || rot !in 1..365) { showStatus(act.getString(R.string.admin_days_range_error), isError = true); return }
         patchSettings(JSONObject().put("federationRelayTtlDays", ttl).put("defaultAutoRotateIntervalDays", rot))
     }
     private fun saveMaxUpload() {
         val mb = maxUploadInput.text.toString().trim().toIntOrNull()
-        if (mb == null || mb < 1) { showStatus("최대 업로드 용량은 1MB 이상이어야 합니다.", isError = true); return }
+        if (mb == null || mb < 1) { showStatus(act.getString(R.string.admin_upload_min_error), isError = true); return }
         patchSettings(JSONObject().put("maxUploadSizeMb", mb))
     }
 
@@ -209,8 +321,8 @@ internal class AdminInstanceSettingsView(private val act: AppCompatActivity) : L
             val res = runCatching { BackspaceApi.updateInstanceAdminSettings(auth, payload) }
             if (req != reqId || token != auth) return@launch
             busy = false
-            res.onSuccess { statusText.visibility = GONE; bindSettings(it); Toast.makeText(act, "서버 설정을 저장했습니다.", Toast.LENGTH_SHORT).show() }
-                .onFailure { err -> prev?.let(::bindSettings); showStatus(err.message ?: "서버 설정을 저장하지 못했습니다.", isError = true) }
+            res.onSuccess { statusText.visibility = GONE; bindSettings(it); Toast.makeText(act, act.getString(R.string.admin_settings_saved), Toast.LENGTH_SHORT).show() }
+                .onFailure { err -> prev?.let(::bindSettings); showStatus(err.message ?: act.getString(R.string.admin_settings_save_failed), isError = true) }
             syncEnabled()
         }
     }
@@ -221,7 +333,7 @@ internal class AdminInstanceSettingsView(private val act: AppCompatActivity) : L
             val res = runCatching { BackspaceApi.getAdminUpdateStatus(auth, refresh = force) }
             if (req != reqId || token != auth) return@launch
             checkUpdateBtn.isEnabled = true
-            res.onSuccess { bindUpdate(it) }.onFailure { showStatus(it.message ?: "업데이트 확인에 실패했습니다.", isError = true) }
+            res.onSuccess { bindUpdate(it) }.onFailure { showStatus(it.message ?: act.getString(R.string.admin_update_check_failed), isError = true) }
         }
     }
 
@@ -233,7 +345,7 @@ internal class AdminInstanceSettingsView(private val act: AppCompatActivity) : L
             busy = false
             res.onSuccess { bindTelemetry(it) }.onFailure { err ->
                 syncing = true; telemetrySwitch.isChecked = !enabled; syncing = false
-                showStatus(err.message ?: "사용 통계 설정을 저장하지 못했습니다.", isError = true)
+                showStatus(err.message ?: act.getString(R.string.admin_telemetry_save_failed), isError = true)
             }
             syncEnabled()
         }
@@ -252,7 +364,6 @@ internal class AdminInstanceSettingsView(private val act: AppCompatActivity) : L
         bytes >= 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
         else -> "$bytes B"
     }
-    private fun sectionTitle(s: String) = txt(s, 12f, C_MUTED, true)
     private fun toggle(onChange: (Boolean) -> Unit) = SwitchCompat(act).apply {
         val s = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
         thumbTintList = ColorStateList(s, intArrayOf(C_SOFT, C_MUTED)); trackTintList = ColorStateList(s, intArrayOf(C_ACCENT, C_BORDER))

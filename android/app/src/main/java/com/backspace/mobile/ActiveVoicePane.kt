@@ -37,6 +37,7 @@ internal class ActiveVoicePane(
     private val onOpenChat: () -> Unit,
     private val onVisibilityChanged: () -> Unit,
     private val onRemoteAudioMixChanged: (String, RemoteAudioTrackType, Int, Boolean) -> Unit,
+    private val onEnterPip: (() -> Unit)? = null,
 ) : LinearLayout(act) {
 
     private val backCb = object : OnBackPressedCallback(false) {
@@ -44,6 +45,7 @@ internal class ActiveVoicePane(
     }
 
     private var renderedSessionId: Long = 0L
+    private var inPipMode: Boolean = false
     private val screenShareHolders = LinkedHashMap<String, ScreenShareTileHolder>()
     private var activeMicDialog: MicVolumeDialogHolder? = null
 
@@ -54,6 +56,39 @@ internal class ActiveVoicePane(
     private val statusBadge = label(11f, COLOR_LAVENDER, bold = true).apply {
         setPadding(dp(10), dp(5), dp(10), dp(5))
     }
+    private val pipBtn = label(11f, COLOR_LAVENDER, bold = true).apply {
+        text = act.getString(R.string.active_voice_pip_btn)
+        contentDescription = act.getString(R.string.active_voice_pip_desc)
+        gravity = Gravity.CENTER
+        setPadding(dp(10), dp(6), dp(10), dp(6))
+        background = rect(COLOR_SURFACE, COLOR_STROKE, 10)
+        isClickable = true
+        isFocusable = true
+        visibility = GONE
+        setOnClickListener { onEnterPip?.invoke() }
+    }
+    private val pipVoiceTitle = label(15f, COLOR_TEXT, bold = true).apply {
+        gravity = Gravity.CENTER
+        maxLines = 2
+        ellipsize = TextUtils.TruncateAt.END
+    }
+    private val pipVoiceSub = label(11.5f, COLOR_LAVENDER, bold = true).apply {
+        gravity = Gravity.CENTER
+        maxLines = 2
+        ellipsize = TextUtils.TruncateAt.END
+    }
+    private val pipVoiceCard = LinearLayout(act).apply {
+        orientation = VERTICAL
+        gravity = Gravity.CENTER
+        setBackgroundColor(COLOR_BG)
+        setPadding(dp(12), dp(10), dp(12), dp(10))
+        visibility = GONE
+        addView(pipVoiceTitle, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        addView(pipVoiceSub, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4) })
+    }
+    private lateinit var topBar: LinearLayout
+    private lateinit var scroll: ScrollView
+    private lateinit var dock: LinearLayout
     private val statusBanner = label(12f, COLOR_MUTED).apply {
         setPadding(dp(12), dp(9), dp(12), dp(9))
         visibility = GONE
@@ -98,32 +133,33 @@ internal class ActiveVoicePane(
         val minimizeBtn = label(16f, COLOR_TEXT, bold = true).apply {
             text = "↓"
             gravity = Gravity.CENTER
-            contentDescription = "음성 화면 최소화"
+            contentDescription = act.getString(R.string.active_voice_minimize_desc)
             background = rect(COLOR_SURFACE, COLOR_STROKE, 12)
             setOnClickListener { close() }
         }
         val titleCol = LinearLayout(act).apply {
             orientation = VERTICAL
             addView(label(11f, COLOR_LAVENDER, bold = true).apply {
-                text = "BACKSPACE · 음성 채널"
+                text = act.getString(R.string.active_voice_eyebrow)
                 letterSpacing = 0.06f
             })
             addView(titleView, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(2) })
         }
-        val topBar = LinearLayout(act).apply {
+        topBar = LinearLayout(act).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             addView(minimizeBtn, LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(10) })
             addView(titleCol, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+            addView(pipBtn, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = dp(6) })
             addView(statusBadge, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         }
 
-        val scroll = ScrollView(act).apply {
+        scroll = ScrollView(act).apply {
             isFillViewport = true
             addView(scrollContent, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
 
-        val dock = LinearLayout(act).apply {
+        dock = LinearLayout(act).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = rect(COLOR_CARD, COLOR_STROKE, 18)
@@ -135,8 +171,57 @@ internal class ActiveVoicePane(
 
         addView(topBar, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
         addView(statusBanner, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        addView(pipVoiceCard, LayoutParams(MATCH_PARENT, 0, 1f))
         addView(scroll, LayoutParams(MATCH_PARENT, 0, 1f))
         addView(dock, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
+    }
+
+    fun setPipMode(enabled: Boolean) {
+        if (inPipMode == enabled) return
+        inPipMode = enabled
+        if (enabled) dismissMicDialog()
+        applyPipLayout()
+    }
+
+    private fun applyPipLayout() {
+        val hasShares = screenShareHolders.isNotEmpty()
+        if (inPipMode) {
+            setPadding(0, 0, 0, 0)
+            topBar.visibility = GONE
+            statusBanner.visibility = GONE
+            dock.visibility = GONE
+            screenShareHeader.visibility = GONE
+            participantsHeader.visibility = GONE
+            tilesContainer.visibility = GONE
+            scrollContent.setPadding(0, 0, 0, 0)
+            if (hasShares) {
+                pipVoiceCard.visibility = GONE
+                scroll.visibility = VISIBLE
+                screenShareContainer.visibility = VISIBLE
+                screenShareHolders.values.forEachIndexed { idx, holder ->
+                    holder.root.visibility = if (idx == 0) VISIBLE else GONE
+                    holder.setPipMode(true)
+                }
+            } else {
+                screenShareContainer.visibility = GONE
+                scroll.visibility = GONE
+                pipVoiceCard.visibility = VISIBLE
+            }
+        } else {
+            setPadding(dp(14), dp(12), dp(14), dp(14))
+            topBar.visibility = VISIBLE
+            dock.visibility = VISIBLE
+            pipVoiceCard.visibility = GONE
+            scroll.visibility = VISIBLE
+            scrollContent.setPadding(0, dp(8), 0, dp(12))
+            tilesContainer.visibility = VISIBLE
+            screenShareHeader.visibility = if (hasShares) VISIBLE else GONE
+            screenShareContainer.visibility = if (hasShares) VISIBLE else GONE
+            screenShareHolders.values.forEach { holder ->
+                holder.root.visibility = VISIBLE
+                holder.setPipMode(false)
+            }
+        }
     }
 
     fun open() {
@@ -182,24 +267,35 @@ internal class ActiveVoicePane(
         screenShares: List<VoiceScreenShareTile>,
         prejoinNames: List<String>,
         canOpenChat: Boolean,
+        canEnterPip: Boolean = false,
     ) {
-        titleView.text = state.channelName?.takeIf { it.isNotBlank() } ?: "음성 채널"
+        val resolvedTitle = state.channelName?.takeIf { it.isNotBlank() } ?: act.getString(R.string.voice_channel_default)
+        titleView.text = resolvedTitle
+        pipVoiceTitle.text = resolvedTitle
         val (badgeText, badgeFill, badgeFg, badgeStroke) = when (state.phase) {
-            VoicePhase.CONNECTING -> Badge("연결 중", COLOR_SURFACE, COLOR_TEXT, COLOR_STROKE)
+            VoicePhase.CONNECTING -> Badge(act.getString(R.string.voice_badge_connecting), COLOR_SURFACE, COLOR_TEXT, COLOR_STROKE)
             VoicePhase.CONNECTED -> {
-                val shareSuffix = if (screenShares.isNotEmpty()) " · 공유 ${screenShares.size}" else ""
-                Badge("참여 중 · ${tiles.size.coerceAtLeast(1)}명$shareSuffix", COLOR_ACTIVE, COLOR_LAVENDER, COLOR_ACCENT)
+                val count = tiles.size.coerceAtLeast(1)
+                val txt = if (screenShares.isNotEmpty()) {
+                    act.getString(R.string.active_voice_joined_count_shares, count, screenShares.size)
+                } else {
+                    act.getString(R.string.active_voice_joined_count, count)
+                }
+                Badge(txt, COLOR_ACTIVE, COLOR_LAVENDER, COLOR_ACCENT)
             }
-            VoicePhase.RECONNECTING -> Badge("재연결 중", COLOR_WARN_BG, COLOR_WARN, COLOR_WARN)
-            VoicePhase.ERROR -> Badge("연결 오류", COLOR_ERR_BG, COLOR_ERR_FG, COLOR_DANGER)
-            VoicePhase.IDLE -> Badge("대기", COLOR_SURFACE, COLOR_MUTED, COLOR_STROKE)
+            VoicePhase.RECONNECTING -> Badge(act.getString(R.string.voice_badge_reconnecting), COLOR_WARN_BG, COLOR_WARN, COLOR_WARN)
+            VoicePhase.ERROR -> Badge(act.getString(R.string.voice_badge_error), COLOR_ERR_BG, COLOR_ERR_FG, COLOR_DANGER)
+            VoicePhase.IDLE -> Badge(act.getString(R.string.voice_badge_idle), COLOR_SURFACE, COLOR_MUTED, COLOR_STROKE)
         }
         statusBadge.text = badgeText
         statusBadge.setTextColor(badgeFg)
         statusBadge.background = rect(badgeFill, badgeStroke, 99)
+        pipBtn.visibility = if (!inPipMode && onEnterPip != null && canEnterPip) VISIBLE else GONE
+        val micSummary = act.getString(if (state.muted) R.string.voice_service_connected_muted else R.string.voice_service_connected_mic_on)
+        pipVoiceSub.text = "$badgeText\n$micSummary"
 
         val bannerMsg = state.message?.takeIf { it.isNotBlank() }
-        if (bannerMsg != null) {
+        if (bannerMsg != null && !inPipMode) {
             val isErr = state.phase == VoicePhase.ERROR
             statusBanner.text = bannerMsg
             statusBanner.setTextColor(if (isErr) COLOR_ERR_FG else COLOR_LAVENDER)
@@ -210,8 +306,8 @@ internal class ActiveVoicePane(
         }
 
         syncScreenShareTiles(state.sessionId, screenShares)
-        participantsHeader.text = "참여자 · ${tiles.size}명"
-        participantsHeader.visibility = if (screenShares.isNotEmpty() && tiles.isNotEmpty()) VISIBLE else GONE
+        participantsHeader.text = act.getString(R.string.active_voice_participants_header, tiles.size)
+        participantsHeader.visibility = if (!inPipMode && screenShares.isNotEmpty() && tiles.isNotEmpty()) VISIBLE else GONE
 
         tilesContainer.removeAllViews()
         if (tiles.isEmpty()) {
@@ -222,17 +318,17 @@ internal class ActiveVoicePane(
                 setPadding(dp(20), dp(28), dp(20), dp(28))
                 addView(label(15f, COLOR_TEXT, bold = true).apply {
                     gravity = Gravity.CENTER
-                    text = when (state.phase) {
-                        VoicePhase.CONNECTING -> "음성 채널에 연결하는 중..."
-                        VoicePhase.ERROR -> "음성 연결에 실패했습니다"
-                        else -> "참여자를 불러오는 중..."
-                    }
+                    text = act.getString(when (state.phase) {
+                        VoicePhase.CONNECTING -> R.string.active_voice_connecting_msg
+                        VoicePhase.ERROR -> R.string.active_voice_failed_msg
+                        else -> R.string.active_voice_loading_participants
+                    })
                 })
                 if (prejoinNames.isNotEmpty()) {
                     addView(label(13f, COLOR_MUTED).apply {
                         gravity = Gravity.CENTER
                         setPadding(0, dp(8), 0, 0)
-                        text = "확인된 참여자 · ${prejoinNames.joinToString(", ")}"
+                        text = act.getString(R.string.active_voice_confirmed_participants, prejoinNames.joinToString(", "))
                     })
                 }
             }
@@ -260,7 +356,7 @@ internal class ActiveVoicePane(
         val connected = state.phase == VoicePhase.CONNECTED || state.phase == VoicePhase.RECONNECTING
         styleDockButton(
             muteBtn,
-            text = if (state.muted) "음소거 해제" else "음소거",
+            text = act.getString(if (state.muted) R.string.voice_unmute else R.string.voice_mute),
             fill = if (state.muted) COLOR_ACTIVE else COLOR_SURFACE,
             fg = if (state.muted) COLOR_LAVENDER else COLOR_TEXT,
             stroke = if (state.muted) COLOR_ACCENT else COLOR_STROKE,
@@ -268,7 +364,7 @@ internal class ActiveVoicePane(
         )
         styleDockButton(
             chatBtn,
-            text = "채팅",
+            text = act.getString(R.string.active_voice_chat),
             fill = COLOR_SURFACE,
             fg = COLOR_TEXT,
             stroke = COLOR_STROKE,
@@ -276,12 +372,13 @@ internal class ActiveVoicePane(
         )
         styleDockButton(
             hangUpBtn,
-            text = if (state.phase == VoicePhase.ERROR) "닫기" else "나가기",
+            text = act.getString(if (state.phase == VoicePhase.ERROR) R.string.common_close else R.string.voice_leave),
             fill = COLOR_DANGER,
             fg = Color.WHITE,
             stroke = null,
             enabled = true,
         )
+        if (inPipMode) applyPipLayout()
     }
 
     private fun syncScreenShareTiles(sessionId: Long, screenShares: List<VoiceScreenShareTile>) {
@@ -309,7 +406,7 @@ internal class ActiveVoicePane(
             }
         }
 
-        screenShareHeader.text = "화면 공유 · ${screenShares.size}개"
+        screenShareHeader.text = act.getString(R.string.active_voice_screen_share_header, screenShares.size)
         screenShareHeader.visibility = VISIBLE
         screenShareContainer.visibility = VISIBLE
 
@@ -354,7 +451,7 @@ internal class ActiveVoicePane(
             ellipsize = TextUtils.TruncateAt.END
         }
         private val expandBtn = label(11f, COLOR_LAVENDER, bold = true).apply {
-            text = "확대"
+            text = act.getString(R.string.active_voice_expand)
             setPadding(dp(10), dp(5), dp(10), dp(5))
             background = rect(COLOR_SURFACE, COLOR_STROKE, 10)
             setOnClickListener {
@@ -373,7 +470,7 @@ internal class ActiveVoicePane(
             addView(statusOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER))
         }
         private val audioPublisherMuteBadge = label(10f, COLOR_WARN, bold = true).apply {
-            text = "공유자 음소거"
+            text = act.getString(R.string.active_voice_publisher_muted)
             background = rect(COLOR_WARN_BG, COLOR_WARN, 8)
             setPadding(dp(6), dp(2), dp(6), dp(2))
             visibility = GONE
@@ -441,7 +538,7 @@ internal class ActiveVoicePane(
             val labelRow = LinearLayout(act).apply {
                 orientation = HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                addView(label(11f, COLOR_MUTED, bold = true).apply { text = "화면 공유 오디오" }, LayoutParams(0, WRAP_CONTENT, 1f))
+                addView(label(11f, COLOR_MUTED, bold = true).apply { text = act.getString(R.string.active_voice_share_audio) }, LayoutParams(0, WRAP_CONTENT, 1f))
                 addView(audioPublisherMuteBadge, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
             }
             val controlRow = LinearLayout(act).apply {
@@ -456,33 +553,59 @@ internal class ActiveVoicePane(
             addView(audioStatusView, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
         private val audioUnavailableView = label(11f, COLOR_MUTED).apply {
-            text = "공유 오디오 없음 (영상만 공유 중)"
+            text = act.getString(R.string.active_voice_share_audio_unavailable)
             setPadding(dp(12), dp(8), dp(12), dp(8))
             background = rect(COLOR_SURFACE, COLOR_STROKE, 12)
             visibility = GONE
         }
 
+        private val headerView = LinearLayout(act).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(badgeView, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = dp(8) })
+            addView(titleView, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+            addView(expandBtn, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        }
+        private var tileHasAudio = false
+
         val root: LinearLayout = LinearLayout(act).apply {
             orientation = VERTICAL
             setPadding(dp(12), dp(12), dp(12), dp(12))
             background = rect(COLOR_CARD, COLOR_STROKE, 18)
-            val header = LinearLayout(act).apply {
-                orientation = HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                addView(badgeView, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = dp(8) })
-                addView(titleView, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
-                addView(expandBtn, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
-            }
-            addView(header, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
+            addView(headerView, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
             addView(videoBox, LayoutParams(MATCH_PARENT, normalViewportHeight()).apply { bottomMargin = dp(10) })
             addView(audioSection, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(audioUnavailableView, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
 
+        fun setPipMode(pip: Boolean) {
+            headerView.visibility = if (pip) GONE else VISIBLE
+            if (pip) {
+                root.setPadding(0, 0, 0, 0)
+                root.setBackgroundColor(COLOR_VIDEO_BG)
+                audioSection.visibility = GONE
+                audioUnavailableView.visibility = GONE
+                val lp = videoBox.layoutParams as LayoutParams
+                lp.height = act.resources.displayMetrics.heightPixels.coerceAtLeast(dp(120))
+                lp.bottomMargin = 0
+                videoBox.layoutParams = lp
+            } else {
+                root.setPadding(dp(12), dp(12), dp(12), dp(12))
+                root.background = rect(COLOR_CARD, COLOR_STROKE, 18)
+                audioSection.visibility = if (tileHasAudio) VISIBLE else GONE
+                audioUnavailableView.visibility = if (tileHasAudio) GONE else VISIBLE
+                val lp = videoBox.layoutParams as LayoutParams
+                lp.height = if (expanded) expandedViewportHeight() else normalViewportHeight()
+                lp.bottomMargin = dp(10)
+                videoBox.layoutParams = lp
+            }
+        }
+
         fun bind(sessionId: Long, tile: VoiceScreenShareTile) {
             currentVolumeKey = tile.volumeKey
-            titleView.text = "${tile.ownerName}의 화면 공유"
-            root.contentDescription = "${tile.ownerName}의 화면 공유"
+            val shareTitle = act.getString(R.string.active_voice_user_share_title, tile.ownerName)
+            titleView.text = shareTitle
+            root.contentDescription = shareTitle
             root.background = rect(
                 fill = COLOR_CARD,
                 stroke = if (tile.videoState == ScreenShareVideoState.LIVE) COLOR_ACCENT else COLOR_STROKE,
@@ -496,17 +619,17 @@ internal class ActiveVoicePane(
                     badgeView.background = rect(COLOR_DANGER, null, 8)
                 }
                 ScreenShareVideoState.CONNECTING -> {
-                    badgeView.text = "연결 중"
+                    badgeView.text = act.getString(R.string.voice_badge_connecting)
                     badgeView.setTextColor(COLOR_LAVENDER)
                     badgeView.background = rect(COLOR_ACTIVE, COLOR_ACCENT, 8)
                 }
                 ScreenShareVideoState.MUTED, ScreenShareVideoState.PAUSED -> {
-                    badgeView.text = "일시 중지"
+                    badgeView.text = act.getString(R.string.active_voice_paused)
                     badgeView.setTextColor(COLOR_WARN)
                     badgeView.background = rect(COLOR_WARN_BG, COLOR_WARN, 8)
                 }
                 ScreenShareVideoState.UNSUPPORTED -> {
-                    badgeView.text = if (tile.videoTrackSid == null && tile.hasAudioTrack) "오디오 공유" else "재생 불가"
+                    badgeView.text = act.getString(if (tile.videoTrackSid == null && tile.hasAudioTrack) R.string.active_voice_audio_share else R.string.active_voice_unplayable)
                     badgeView.setTextColor(COLOR_ERR_FG)
                     badgeView.background = rect(COLOR_ERR_BG, COLOR_DANGER, 8)
                 }
@@ -539,19 +662,20 @@ internal class ActiveVoicePane(
                 statusOverlay.visibility = GONE
             } else {
                 statusOverlay.text = when {
-                    renderFailed -> "이 기기에서 화면 공유 영상을 표시할 수 없습니다"
+                    renderFailed -> act.getString(R.string.active_voice_render_failed)
                     !tile.videoStatusMessage.isNullOrBlank() -> tile.videoStatusMessage
-                    else -> "화면 공유를 불러오는 중..."
+                    else -> act.getString(R.string.active_voice_share_loading)
                 }
                 statusOverlay.visibility = VISIBLE
             }
 
+            tileHasAudio = tile.hasAudioTrack
             if (!tile.hasAudioTrack) {
                 audioSection.visibility = GONE
-                audioUnavailableView.visibility = VISIBLE
+                audioUnavailableView.visibility = if (inPipMode) GONE else VISIBLE
             } else {
                 audioUnavailableView.visibility = GONE
-                audioSection.visibility = VISIBLE
+                audioSection.visibility = if (inPipMode) GONE else VISIBLE
                 audioPublisherMuteBadge.visibility = if (tile.audioMutedByPublisher) VISIBLE else GONE
                 if (!isDraggingSlider) {
                     currentVolumePercent = tile.audioVolumePercent
@@ -577,7 +701,7 @@ internal class ActiveVoicePane(
 
         private fun renderAudioControlsState() {
             val effectivelyMuted = currentMutedLocally || currentVolumePercent <= 0
-            audioMuteBtn.text = if (effectivelyMuted) "음소거됨" else "음소거"
+            audioMuteBtn.text = act.getString(if (effectivelyMuted) R.string.active_voice_muted_state else R.string.voice_mute)
             audioMuteBtn.setTextColor(if (effectivelyMuted) COLOR_WARN else COLOR_TEXT)
             audioMuteBtn.background = rect(
                 fill = if (effectivelyMuted) COLOR_WARN_BG else COLOR_CARD,
@@ -589,7 +713,7 @@ internal class ActiveVoicePane(
         }
 
         private fun applyViewportHeight() {
-            expandBtn.text = if (expanded) "축소" else "확대"
+            expandBtn.text = act.getString(if (expanded) R.string.active_voice_collapse else R.string.active_voice_expand)
             val lp = videoBox.layoutParams
             lp.height = if (expanded) expandedViewportHeight() else normalViewportHeight()
             videoBox.layoutParams = lp
@@ -693,14 +817,14 @@ internal class ActiveVoicePane(
         }
 
         fun sync(participant: VoiceParticipant) {
-            titleText.text = "${participant.name} · 마이크 음량"
+            titleText.text = act.getString(R.string.active_voice_mic_volume_title, participant.name)
             noteText.text = buildString {
-                append("화면 공유 오디오와 별도로 이 참여자의 마이크 음량만 조절합니다.")
+                append(act.getString(R.string.active_voice_mic_volume_note))
                 if (!participant.hasMicTrack) {
-                    append("\n현재 수신 중인 마이크 트랙이 없으며 설정은 다음 수신 시 자동 적용됩니다.")
+                    append("\n").append(act.getString(R.string.active_voice_mic_volume_no_track))
                 }
                 if (participant.hasUnsupportedAudioTrack) {
-                    append("\n알 수 없는 소스의 추가 오디오 트랙은 자동 혼합되지 않습니다.")
+                    append("\n").append(act.getString(R.string.active_voice_mic_volume_unknown_track))
                 }
             }
             if (!isDragging) {
@@ -717,14 +841,14 @@ internal class ActiveVoicePane(
             percentText.setTextColor(if (effectivelyMuted) COLOR_WARN else COLOR_LAVENDER)
             styleDockButton(
                 muteBtn,
-                text = if (effectivelyMuted) "음소거 해제" else "음소거",
+                text = act.getString(if (effectivelyMuted) R.string.voice_unmute else R.string.voice_mute),
                 fill = if (effectivelyMuted) COLOR_WARN_BG else COLOR_SURFACE,
                 fg = if (effectivelyMuted) COLOR_WARN else COLOR_TEXT,
                 stroke = if (effectivelyMuted) COLOR_WARN else COLOR_STROKE,
                 enabled = true,
             )
             styleDockButton(resetBtn, "100%", COLOR_SURFACE, COLOR_TEXT, COLOR_STROKE, true)
-            styleDockButton(closeBtn, "닫기", COLOR_ACTIVE, COLOR_LAVENDER, COLOR_ACCENT, true)
+            styleDockButton(closeBtn, act.getString(R.string.common_close), COLOR_ACTIVE, COLOR_LAVENDER, COLOR_ACCENT, true)
         }
     }
 
@@ -760,11 +884,11 @@ internal class ActiveVoicePane(
 
     private fun buildParticipantTile(p: VoiceParticipant): View {
         val speaking = p.isSpeaking && !p.isMuted
-        val statusText = when {
-            p.isMuted -> "음소거"
-            speaking -> "말하는 중"
-            else -> "마이크 켜짐"
-        }
+        val statusText = act.getString(when {
+            p.isMuted -> R.string.voice_mute
+            speaking -> R.string.active_voice_speaking
+            else -> R.string.active_voice_mic_on
+        })
         val statusColor = when {
             p.isMuted -> COLOR_WARN
             speaking -> COLOR_SPEAKING
@@ -791,7 +915,7 @@ internal class ActiveVoicePane(
             })
             if (p.isLocal) {
                 addView(label(10f, COLOR_LAVENDER, bold = true).apply {
-                    text = "나"
+                    text = act.getString(R.string.common_me)
                     background = rect(COLOR_ACTIVE, COLOR_ACCENT, 8)
                     setPadding(dp(6), dp(2), dp(6), dp(2))
                 }, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(6) })
@@ -808,7 +932,8 @@ internal class ActiveVoicePane(
                 radiusDp = 18,
                 strokeDp = if (speaking) 2 else 1,
             )
-            contentDescription = "${p.name}${if (p.isLocal) " (나)" else ""}, $statusText"
+            val a11yName = if (p.isLocal) act.getString(R.string.common_me_suffix, p.name) else p.name
+            contentDescription = act.getString(R.string.active_voice_participant_a11y, a11yName, statusText)
             addView(avatar, LayoutParams(dp(56), dp(56)).apply { bottomMargin = dp(10) })
             addView(nameRow, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(label(12f, statusColor, bold = speaking || p.isMuted).apply {
@@ -818,7 +943,7 @@ internal class ActiveVoicePane(
             })
             if (!p.isLocal && p.volumeKey.isNotBlank()) {
                 val micMutedLocal = p.micMutedLocally || p.micVolumePercent <= 0
-                val micLabel = if (micMutedLocal) "마이크 음소거" else "마이크 ${p.micVolumePercent}%"
+                val micLabel = if (micMutedLocal) act.getString(R.string.active_voice_mic_muted_pill) else act.getString(R.string.active_voice_mic_percent_pill, p.micVolumePercent)
                 val micPill = label(11f, if (micMutedLocal) COLOR_WARN else COLOR_LAVENDER, bold = true).apply {
                     text = micLabel
                     gravity = Gravity.CENTER
@@ -832,7 +957,7 @@ internal class ActiveVoicePane(
                         stroke = if (micMutedLocal) COLOR_WARN else COLOR_STROKE,
                         radiusDp = 99,
                     )
-                    contentDescription = "${p.name} 마이크 음량 조절 ($micLabel)"
+                    contentDescription = act.getString(R.string.active_voice_mic_adjust_a11y, p.name, micLabel)
                     setOnClickListener { openMicVolumeDialog(p) }
                 }
                 addView(micPill, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(8) })

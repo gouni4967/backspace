@@ -8,6 +8,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.media.AudioFormat
 import android.os.Build
 import android.os.IBinder
@@ -16,6 +18,7 @@ import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.backspace.mobile.AppStrings
 import com.backspace.mobile.MainActivity
 import com.backspace.mobile.R
 import com.backspace.mobile.data.AppSettings
@@ -33,8 +36,10 @@ import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.renderer.TextureViewRenderer
 import io.livekit.android.room.Room
+import io.livekit.android.room.track.CameraPosition
 import io.livekit.android.room.track.LocalAudioTrack
 import io.livekit.android.room.track.LocalAudioTrackOptions
+import io.livekit.android.room.track.LocalVideoTrackOptions
 import io.livekit.android.room.track.RemoteAudioTrack
 import io.livekit.android.room.track.RemoteTrackPublication
 import io.livekit.android.room.track.RemoteVideoTrack
@@ -167,8 +172,18 @@ class VoiceSessionService : Service() {
         }
     }
 
+    private fun loc(): Context = AppSettingsStore.localizedContext(this)
+    private fun wsReconnectingMessage(): String = loc().getString(R.string.voice_service_ws_reconnecting)
+
+    override fun attachBaseContext(newBase: Context) {
+        val wrapped = AppSettingsStore.applyAppConfig(newBase)
+        AppStrings.init(wrapped)
+        super.attachBaseContext(wrapped)
+    }
+
     override fun onCreate() {
         super.onCreate()
+        AppStrings.init(applicationContext)
         volumeStore = VoiceVolumeStore(applicationContext)
         settingsStore = AppSettingsStore(applicationContext)
         currentInputGain = (settingsStore.load().inputVolumePercent / 100f).coerceIn(0f, 2f)
@@ -187,7 +202,7 @@ class VoiceSessionService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                startMicForeground(channelName, "연결 중...")
+                startMicForeground(channelName, loc().getString(R.string.voice_service_connecting))
                 sessionJob?.cancel()
                 sessionJob = serviceScope.launch {
                     joinChannel(token, channelId, channelName, intent.getBooleanExtra(EXTRA_START_MUTED, false))
@@ -201,9 +216,13 @@ class VoiceSessionService : Service() {
             }
 
             ACTION_LEAVE -> {
+                val hadCall = room != null || activeSessionId != 0L
                 sessionJob?.cancel()
                 teardownSession(sendLeave = true)
                 VoiceStateStore.reset()
+                if (hadCall) {
+                    AppSoundPlayer.play(applicationContext, AppSoundPlayer.SoundEffect.LEAVE, forceVoiceUsage = false)
+                }
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
@@ -238,7 +257,7 @@ class VoiceSessionService : Service() {
                 channelName = channelName,
                 muted = startMuted,
                 wsReady = false,
-                message = "음성 채널에 연결하는 중...",
+                message = loc().getString(R.string.active_voice_connecting_msg),
             )
         }
 
@@ -262,7 +281,10 @@ class VoiceSessionService : Service() {
 
             val lkRoom = LiveKit.create(
                 appContext = applicationContext,
-                options = RoomOptions(audioTrackCaptureDefaults = captureDefaults),
+                options = RoomOptions(
+                    audioTrackCaptureDefaults = captureDefaults,
+                    videoTrackCaptureDefaults = videoCaptureOptionsFor(appSettings),
+                ),
                 overrides = LiveKitOverrides(
                     audioOptions = AudioOptions(
                         audioHandler = handler,
@@ -290,11 +312,12 @@ class VoiceSessionService : Service() {
                 it.copy(
                     phase = VoicePhase.CONNECTED,
                     muted = startMuted,
-                    message = if (wsReadyForSession) null else WS_RECONNECTING_MESSAGE,
+                    message = if (wsReadyForSession) null else wsReconnectingMessage(),
                     activeOutputDeviceName = formatAudioDeviceName(handler.selectedAudioDevice),
                 )
             }
-            updateNotification(channelName, if (startMuted) "연결됨 · 음소거" else "연결됨 · 마이크 켜짐")
+            AppSoundPlayer.play(applicationContext, AppSoundPlayer.SoundEffect.JOIN, forceVoiceUsage = true)
+            updateNotification(channelName, loc().getString(if (startMuted) R.string.voice_service_connected_muted else R.string.voice_service_connected_mic_on))
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -304,7 +327,7 @@ class VoiceSessionService : Service() {
                     phase = VoicePhase.ERROR,
                     channelId = channelId,
                     channelName = channelName,
-                    message = e.message ?: "음성 연결에 실패했습니다",
+                    message = e.message ?: loc().getString(R.string.active_voice_failed_msg),
                 )
             }
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -345,7 +368,7 @@ class VoiceSessionService : Service() {
                     }
 
                     "error" -> {
-                        val err = json.optString("message").ifBlank { json.optString("error", "WebSocket 인증 오류") }
+                        val err = json.optString("message").ifBlank { json.optString("error", loc().getString(R.string.voice_service_ws_auth_error)) }
                         if (!readyDeferred.isCompleted) {
                             val failure = if (isTerminalAuthError(err)) {
                                 WsAuthRejectedException(err)
@@ -367,16 +390,16 @@ class VoiceSessionService : Service() {
                     readyDeferred.completeExceptionally(t)
                 }
                 serviceScope.launch {
-                    handleVoiceWebSocketLost(webSocket, sessionId, WS_RECONNECTING_MESSAGE)
+                    handleVoiceWebSocketLost(webSocket, sessionId, wsReconnectingMessage())
                 }
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (!readyDeferred.isCompleted) {
-                    readyDeferred.completeExceptionally(IllegalStateException("WebSocket 종료됨 ($code)"))
+                    readyDeferred.completeExceptionally(IllegalStateException(loc().getString(R.string.voice_service_ws_closed, code)))
                 }
                 serviceScope.launch {
-                    handleVoiceWebSocketLost(webSocket, sessionId, WS_RECONNECTING_MESSAGE)
+                    handleVoiceWebSocketLost(webSocket, sessionId, wsReconnectingMessage())
                 }
             }
         })
@@ -412,7 +435,7 @@ class VoiceSessionService : Service() {
                 webSocket = null
             }
             runCatching { ws.cancel() }
-            throw IllegalStateException("voice_join 전송 실패")
+            throw IllegalStateException(loc().getString(R.string.voice_service_join_send_failed))
         }
         wsReadyForSession = true
         wsReconnectAttempt = 0
@@ -420,7 +443,7 @@ class VoiceSessionService : Service() {
             if (current.sessionId != sessionId) current
             else current.copy(
                 wsReady = true,
-                message = if (current.phase == VoicePhase.CONNECTED && current.message == WS_RECONNECTING_MESSAGE) null else current.message,
+                message = if (current.phase == VoicePhase.CONNECTED && !current.wsReady) null else current.message,
             )
         }
 
@@ -435,7 +458,7 @@ class VoiceSessionService : Service() {
                 delay(20_000L)
                 if (activeSessionId != sessionId || webSocket !== ws) break
                 if (!runCatching { ws.send(pingPayload) }.getOrDefault(false)) {
-                    handleVoiceWebSocketLost(ws, sessionId, WS_RECONNECTING_MESSAGE)
+                    handleVoiceWebSocketLost(ws, sessionId, wsReconnectingMessage())
                     break
                 }
             }
@@ -494,7 +517,7 @@ class VoiceSessionService : Service() {
                         if (current.sessionId != sessionId) current
                         else current.copy(
                             wsReady = false,
-                            message = if (current.phase == VoicePhase.CONNECTED) WS_RECONNECTING_MESSAGE else current.message,
+                            message = if (current.phase == VoicePhase.CONNECTED) wsReconnectingMessage() else current.message,
                         )
                     }
                 }
@@ -512,7 +535,7 @@ class VoiceSessionService : Service() {
                 .put("channelId", channelId)
                 .toString()
             if (!runCatching { ws.send(joinMsg) }.getOrDefault(false)) {
-                handleVoiceWebSocketLost(ws, sessionId, WS_RECONNECTING_MESSAGE)
+                handleVoiceWebSocketLost(ws, sessionId, wsReconnectingMessage())
             }
         } else {
             scheduleWebSocketReconnect(sessionId, immediate = true)
@@ -524,6 +547,7 @@ class VoiceSessionService : Service() {
         sessionJob?.cancel()
         teardownSession(sendLeave = false)
         VoiceStateStore.reset()
+        AppSoundPlayer.play(applicationContext, AppSoundPlayer.SoundEffect.DISCONNECT, forceVoiceUsage = false)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -542,15 +566,16 @@ class VoiceSessionService : Service() {
                 VoiceStateStore.update {
                     it.copy(
                         phase = VoicePhase.CONNECTED,
-                        message = if (wsReadyForSession) null else WS_RECONNECTING_MESSAGE,
+                        message = if (wsReadyForSession) null else wsReconnectingMessage(),
                     )
                 }
-                updateNotification(activeChannelName.orEmpty(), if (muted) "연결됨 · 음소거" else "연결됨 · 마이크 켜짐")
+                updateNotification(activeChannelName.orEmpty(), loc().getString(if (muted) R.string.voice_service_connected_muted else R.string.voice_service_connected_mic_on))
             }
 
             is RoomEvent.Reconnecting -> {
-                VoiceStateStore.update { it.copy(phase = VoicePhase.RECONNECTING, message = "재연결 중...") }
-                updateNotification(activeChannelName.orEmpty(), "재연결 중...")
+                val msg = loc().getString(R.string.voice_service_reconnecting)
+                VoiceStateStore.update { it.copy(phase = VoicePhase.RECONNECTING, message = msg) }
+                updateNotification(activeChannelName.orEmpty(), msg)
             }
 
             is RoomEvent.Reconnected -> {
@@ -560,10 +585,10 @@ class VoiceSessionService : Service() {
                 VoiceStateStore.update {
                     it.copy(
                         phase = VoicePhase.CONNECTED,
-                        message = if (wsReadyForSession) null else WS_RECONNECTING_MESSAGE,
+                        message = if (wsReadyForSession) null else wsReconnectingMessage(),
                     )
                 }
-                updateNotification(activeChannelName.orEmpty(), if (muted) "연결됨 · 음소거" else "연결됨 · 마이크 켜짐")
+                updateNotification(activeChannelName.orEmpty(), loc().getString(if (muted) R.string.voice_service_connected_muted else R.string.voice_service_connected_mic_on))
             }
 
             is RoomEvent.TrackSubscribed -> {
@@ -595,10 +620,15 @@ class VoiceSessionService : Service() {
                     appliedGainsByTrackSid.remove(pub.sid)
                     detachRenderersForTrack(pub.sid, pub.track as? RemoteVideoTrack)
                 }
+                AppSoundPlayer.play(applicationContext, AppSoundPlayer.SoundEffect.PARTICIPANT_LEAVE, forceVoiceUsage = true)
                 refreshRoomState(lkRoom)
             }
 
-            is RoomEvent.ParticipantConnected,
+            is RoomEvent.ParticipantConnected -> {
+                AppSoundPlayer.play(applicationContext, AppSoundPlayer.SoundEffect.PARTICIPANT_JOIN, forceVoiceUsage = true)
+                refreshRoomState(lkRoom)
+            }
+
             is RoomEvent.ActiveSpeakersChanged,
             is RoomEvent.TrackMuted,
             is RoomEvent.TrackUnmuted,
@@ -613,6 +643,7 @@ class VoiceSessionService : Service() {
                 val sendLeave = event.reason != DisconnectReason.DUPLICATE_IDENTITY
                 teardownSession(sendLeave = sendLeave)
                 VoiceStateStore.reset()
+                AppSoundPlayer.play(applicationContext, AppSoundPlayer.SoundEffect.DISCONNECT, forceVoiceUsage = false)
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
@@ -627,10 +658,11 @@ class VoiceSessionService : Service() {
         val activeAudioSids = HashSet<String>()
         val shareTiles = mutableListOf<VoiceScreenShareTile>()
 
+        val l = loc()
         val tiles = buildList {
             val local = lkRoom.localParticipant
             val localRawId = local.identity?.value.orEmpty()
-            val (localUserId, localName) = parseIdentity(localRawId, local.name, "나")
+            val (localUserId, localName) = parseIdentity(localRawId, local.name, l.getString(R.string.common_me))
             val localMuted = muted || !local.isMicrophoneEnabled()
             add(
                 VoiceParticipant(
@@ -646,7 +678,7 @@ class VoiceSessionService : Service() {
             )
             lkRoom.remoteParticipants.values.forEach { remote ->
                 val rawId = remote.identity?.value.orEmpty()
-                val (uid, label) = parseIdentity(rawId, remote.name, "참여자")
+                val (uid, label) = parseIdentity(rawId, remote.name, l.getString(R.string.voice_service_participant_fallback))
                 val volumeKey = VoiceVolumeStore.volumeKeyFor(uid, rawId, remote.sid.value)
                 val pubs = remote.trackPublications.values
 
@@ -709,11 +741,11 @@ class VoiceSessionService : Service() {
                         val failure = failedTrackReasons[videoPub.sid]
                         val permissionDenied = remoteVideoPub != null && !remoteVideoPub.subscriptionAllowed
                         val (videoState, videoMsg) = when {
-                            failure != null -> ScreenShareVideoState.UNSUPPORTED to "화면 공유를 재생할 수 없습니다 ($failure)"
-                            permissionDenied -> ScreenShareVideoState.UNSUPPORTED to "화면 공유 수신 권한이 없습니다"
-                            videoPub.muted -> ScreenShareVideoState.MUTED to "화면 공유가 일시 중지되었습니다"
-                            videoTrack == null || !videoPub.subscribed -> ScreenShareVideoState.CONNECTING to "화면 공유 영상 연결 중..."
-                            videoTrack.streamState == Track.StreamState.PAUSED -> ScreenShareVideoState.PAUSED to "화면 공유 영상이 일시 중지되었습니다"
+                            failure != null -> ScreenShareVideoState.UNSUPPORTED to l.getString(R.string.voice_service_share_play_failed, failure)
+                            permissionDenied -> ScreenShareVideoState.UNSUPPORTED to l.getString(R.string.voice_service_share_no_permission)
+                            videoPub.muted -> ScreenShareVideoState.MUTED to l.getString(R.string.voice_service_share_paused)
+                            videoTrack == null || !videoPub.subscribed -> ScreenShareVideoState.CONNECTING to l.getString(R.string.voice_service_share_connecting)
+                            videoTrack.streamState == Track.StreamState.PAUSED -> ScreenShareVideoState.PAUSED to l.getString(R.string.voice_service_share_video_paused)
                             else -> ScreenShareVideoState.LIVE to null
                         }
                         if (videoTrack != null && videoPub.subscribed && !videoPub.muted && !permissionDenied && failure == null) {
@@ -724,9 +756,9 @@ class VoiceSessionService : Service() {
                         val audioStatus = pairedAudioPub?.let { audioPub ->
                             val remoteAudioPub = audioPub as? RemoteTrackPublication
                             when {
-                                failedTrackReasons[audioPub.sid] != null -> "공유 오디오 구독 실패 (${failedTrackReasons[audioPub.sid]})"
-                                remoteAudioPub != null && !remoteAudioPub.subscriptionAllowed -> "공유 오디오 수신 권한이 없습니다"
-                                !audioPub.subscribed -> "공유 오디오 연결 중..."
+                                failedTrackReasons[audioPub.sid] != null -> l.getString(R.string.voice_service_share_audio_failed, failedTrackReasons[audioPub.sid])
+                                remoteAudioPub != null && !remoteAudioPub.subscriptionAllowed -> l.getString(R.string.voice_service_share_audio_no_permission)
+                                !audioPub.subscribed -> l.getString(R.string.voice_service_share_audio_connecting)
                                 else -> null
                             }
                         }
@@ -754,9 +786,9 @@ class VoiceSessionService : Service() {
                     shareAudioPubs.forEach { audioPub ->
                         val remoteAudioPub = audioPub as? RemoteTrackPublication
                         val audioStatus = when {
-                            failedTrackReasons[audioPub.sid] != null -> "공유 오디오 구독 실패 (${failedTrackReasons[audioPub.sid]})"
-                            remoteAudioPub != null && !remoteAudioPub.subscriptionAllowed -> "공유 오디오 수신 권한이 없습니다"
-                            !audioPub.subscribed -> "공유 오디오 연결 중..."
+                            failedTrackReasons[audioPub.sid] != null -> l.getString(R.string.voice_service_share_audio_failed, failedTrackReasons[audioPub.sid])
+                            remoteAudioPub != null && !remoteAudioPub.subscriptionAllowed -> l.getString(R.string.voice_service_share_audio_no_permission)
+                            !audioPub.subscribed -> l.getString(R.string.voice_service_share_audio_connecting)
                             else -> null
                         }
                         shareTiles.add(
@@ -769,7 +801,7 @@ class VoiceSessionService : Service() {
                                 videoTrackSid = null,
                                 audioTrackSid = audioPub.sid,
                                 videoState = ScreenShareVideoState.UNSUPPORTED,
-                                videoStatusMessage = "영상 없이 화면 공유 오디오만 수신 중입니다",
+                                videoStatusMessage = l.getString(R.string.voice_service_share_audio_only),
                                 hasAudioTrack = true,
                                 audioSubscribed = audioPub.subscribed && audioPub.track is RemoteAudioTrack,
                                 audioMutedByPublisher = audioPub.muted,
@@ -792,7 +824,7 @@ class VoiceSessionService : Service() {
         appliedGainsByTrackSid.keys.retainAll(activeAudioSids)
         applyStoredAudioVolumes()
 
-        val names = tiles.map { if (it.isLocal) "${it.name} (나)" else it.name }
+        val names = tiles.map { if (it.isLocal) l.getString(R.string.common_me_suffix, it.name) else it.name }
         VoiceStateStore.update {
             it.copy(
                 sessionId = activeSessionId,
@@ -980,9 +1012,9 @@ class VoiceSessionService : Service() {
     private fun formatSubscriptionError(exception: Exception): String {
         val msg = exception.message?.trim().orEmpty()
         return when {
-            msg.contains("codec", ignoreCase = true) -> "지원하지 않는 코덱"
+            msg.contains("codec", ignoreCase = true) -> loc().getString(R.string.voice_service_unsupported_codec)
             msg.isNotEmpty() -> msg.take(48)
-            else -> "구독 실패"
+            else -> loc().getString(R.string.voice_service_subscribe_failed)
         }
     }
 
@@ -1005,7 +1037,12 @@ class VoiceSessionService : Service() {
             attachMicBufferCallback(currentRoom)
             VoiceStateStore.update { it.copy(muted = nextMuted) }
             refreshRoomState(currentRoom)
-            updateNotification(activeChannelName.orEmpty(), if (nextMuted) "연결됨 · 음소거" else "연결됨 · 마이크 켜짐")
+            AppSoundPlayer.play(
+                applicationContext,
+                if (nextMuted) AppSoundPlayer.SoundEffect.MUTE else AppSoundPlayer.SoundEffect.UNMUTE,
+                forceVoiceUsage = true,
+            )
+            updateNotification(activeChannelName.orEmpty(), loc().getString(if (nextMuted) R.string.voice_service_connected_muted else R.string.voice_service_connected_mic_on))
         }
     }
 
@@ -1026,6 +1063,7 @@ class VoiceSessionService : Service() {
         audioSwitchHandler?.let { applyOutputRoute(it, settings.outputRoute) }
 
         val currentRoom = room ?: return
+        currentRoom.videoTrackCaptureDefaults = videoCaptureOptionsFor(settings)
         val nextOptions = captureOptionsFor(settings)
         if (appliedAudioOptions == nextOptions) return
         appliedAudioOptions = nextOptions
@@ -1067,6 +1105,24 @@ class VoiceSessionService : Service() {
         autoGainControl = settings.autoGainControl,
     )
 
+    private fun videoCaptureOptionsFor(settings: AppSettings): LocalVideoTrackOptions {
+        val deviceId = settings.cameraDeviceId
+        val position = resolveCameraPosition(deviceId)
+        return LocalVideoTrackOptions(
+            deviceId = deviceId,
+            position = position,
+        )
+    }
+
+    private fun resolveCameraPosition(cameraId: String?): CameraPosition {
+        if (cameraId.isNullOrBlank()) return CameraPosition.FRONT
+        return runCatching {
+            val manager = getSystemService(CameraManager::class.java)
+            val facing = manager?.getCameraCharacteristics(cameraId)?.get(CameraCharacteristics.LENS_FACING)
+            if (facing == CameraCharacteristics.LENS_FACING_BACK) CameraPosition.BACK else CameraPosition.FRONT
+        }.getOrDefault(CameraPosition.FRONT)
+    }
+
     private fun preferredDevicesFor(route: String): List<Class<out AudioDevice>> = when (route) {
         AppSettingsStore.ROUTE_SPEAKER -> listOf(
             AudioDevice.Speakerphone::class.java,
@@ -1088,13 +1144,16 @@ class VoiceSessionService : Service() {
         )
     }
 
-    private fun formatAudioDeviceName(device: AudioDevice?): String? = when (device) {
-        null -> null
-        is AudioDevice.BluetoothHeadset -> device.name.takeIf { it.isNotBlank() }?.let { "블루투스 ($it)" } ?: "블루투스"
-        is AudioDevice.WiredHeadset -> "유선 이어폰"
-        is AudioDevice.Speakerphone -> "스피커폰"
-        is AudioDevice.Earpiece -> "수화기"
-        else -> device.name.takeIf { it.isNotBlank() }
+    private fun formatAudioDeviceName(device: AudioDevice?): String? {
+        val l = loc()
+        return when (device) {
+            null -> null
+            is AudioDevice.BluetoothHeadset -> device.name.takeIf { it.isNotBlank() }?.let { l.getString(R.string.voice_service_device_bluetooth_named, it) } ?: l.getString(R.string.voice_service_device_bluetooth)
+            is AudioDevice.WiredHeadset -> l.getString(R.string.voice_service_device_wired)
+            is AudioDevice.Speakerphone -> l.getString(R.string.voice_service_device_speaker)
+            is AudioDevice.Earpiece -> l.getString(R.string.voice_service_device_earpiece)
+            else -> device.name.takeIf { it.isNotBlank() }
+        }
     }
 
     private fun teardownSession(sendLeave: Boolean) {
@@ -1152,7 +1211,7 @@ class VoiceSessionService : Service() {
         val manager = getSystemService(NotificationManager::class.java) ?: return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Backspace 음성 통화",
+            loc().getString(R.string.voice_service_notif_channel_name),
             NotificationManager.IMPORTANCE_LOW,
         )
         manager.createNotificationChannel(channel)
@@ -1174,6 +1233,7 @@ class VoiceSessionService : Service() {
     }
 
     private fun buildNotification(channelName: String, statusText: String): Notification {
+        val l = loc()
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -1195,23 +1255,50 @@ class VoiceSessionService : Service() {
             Intent(this, VoiceSessionService::class.java).setAction(ACTION_LEAVE),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val muteLabel = if (muted) "음소거 해제" else "음소거"
+        val muteLabel = l.getString(if (muted) R.string.voice_unmute else R.string.voice_mute)
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_mic)
-            .setContentTitle("음성 채널: ${channelName.ifBlank { "Backspace" }}")
+            .setContentTitle(l.getString(R.string.voice_service_notif_title, channelName.ifBlank { l.getString(R.string.app_name) }))
             .setContentText(statusText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openPending)
             .addAction(0, muteLabel, mutePending)
-            .addAction(0, "나가기", leavePending)
+            .addAction(0, l.getString(R.string.voice_leave), leavePending)
             .build()
+    }
+
+    private fun refreshLocalizationInternal() {
+        ensureNotificationChannel()
+        val currentRoom = room
+        val state = VoiceStateStore.state.value
+        if (currentRoom != null) {
+            refreshRoomState(currentRoom)
+        }
+        VoiceStateStore.update { cur ->
+            cur.copy(
+                activeOutputDeviceName = formatAudioDeviceName(audioSwitchHandler?.selectedAudioDevice),
+                message = when {
+                    cur.phase == VoicePhase.RECONNECTING -> loc().getString(R.string.voice_service_reconnecting)
+                    cur.phase == VoicePhase.CONNECTING -> loc().getString(R.string.active_voice_connecting_msg)
+                    cur.phase == VoicePhase.CONNECTED && !cur.wsReady -> wsReconnectingMessage()
+                    else -> cur.message
+                },
+            )
+        }
+        if (state.phase != VoicePhase.IDLE && state.phase != VoicePhase.ERROR) {
+            val statusText = when (state.phase) {
+                VoicePhase.CONNECTING -> loc().getString(R.string.voice_service_connecting)
+                VoicePhase.RECONNECTING -> loc().getString(R.string.voice_service_reconnecting)
+                else -> loc().getString(if (muted) R.string.voice_service_connected_muted else R.string.voice_service_connected_mic_on)
+            }
+            updateNotification(activeChannelName.orEmpty(), statusText)
+        }
     }
 
     companion object {
         private const val CHANNEL_ID = "backspace_voice_channel"
         private const val NOTIFICATION_ID = 1001
-        private const val WS_RECONNECTING_MESSAGE = "WebSocket 연결 끊김 · 재연결 중..."
 
         private fun nextWsReconnectDelayMs(attempt: Int): Long {
             val shift = attempt.coerceIn(0, 4)
@@ -1288,6 +1375,26 @@ class VoiceSessionService : Service() {
                 service.applyVoiceSettingsInternal()
             } else {
                 service.serviceScope.launch { service.applyVoiceSettingsInternal() }
+            }
+        }
+
+        fun onLanguageChanged(context: Context) {
+            val locCtx = AppSettingsStore.localizedContext(context)
+            val manager = context.applicationContext.getSystemService(NotificationManager::class.java)
+            if (manager != null) {
+                manager.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_ID,
+                        locCtx.getString(R.string.voice_service_notif_channel_name),
+                        NotificationManager.IMPORTANCE_LOW,
+                    ),
+                )
+            }
+            val service = activeInstance ?: return
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                service.refreshLocalizationInternal()
+            } else {
+                service.serviceScope.launch { service.refreshLocalizationInternal() }
             }
         }
     }

@@ -9,6 +9,12 @@ internal data class DmUnreadEntry(
     val unreadCount: Int, val lastMessageId: String?, val lastMessageContent: String?, val lastMessageAt: String?,
 )
 
+internal data class IncomingMessageSoundEvent(
+    val conversationId: String,
+    val isDm: Boolean,
+    val mentionsSelf: Boolean,
+)
+
 internal data class VoicePresenceSnapshot(
     val synced: Boolean = false,
     val channelOccupants: Map<String, List<String>> = emptyMap(),
@@ -38,10 +44,12 @@ internal class DmUnreadConnection(
     private val onFriendsChanged: () -> Unit,
     private val onVoicePresence: (VoicePresenceSnapshot) -> Unit = {},
     private val onNotificationSettingsChanged: () -> Unit = {},
+    private val onIncomingMessageSound: (IncomingMessageSoundEvent) -> Unit = {},
 ) {
     private val lock = Any()
     private var socket: WebSocket? = null
     private var selfId: String? = null
+    private var selfUsername: String? = null
     private val entries = LinkedHashMap<String, DmUnreadEntry>()
     private var voiceSynced = false
     private val voiceChannelUsers = LinkedHashMap<String, LinkedHashSet<String>>()
@@ -67,9 +75,25 @@ internal class DmUnreadConnection(
                         handleReady(webSocket, obj)
                         onReady()
                     }
-                    "message_created", "message_updated" ->
+                    "message_created" -> {
+                        val msg = obj.optJSONObject("message")
+                        val cid = msg?.optStr("channelId")
+                        if (cid != null) {
+                            onMessage(cid)
+                            dispatchIncomingSound(msg, cid, isDm = false)
+                        }
+                    }
+                    "message_updated" ->
                         obj.optJSONObject("message")?.optStr("channelId")?.let(onMessage)
-                    "dm_message_created", "dm_message_updated" ->
+                    "dm_message_created" -> {
+                        val msg = obj.optJSONObject("message")
+                        val cid = msg?.optStr("dmChannelId")
+                        if (cid != null) {
+                            onMessage(cid)
+                            dispatchIncomingSound(msg, cid, isDm = true)
+                        }
+                    }
+                    "dm_message_updated" ->
                         obj.optJSONObject("message")?.optStr("dmChannelId")?.let(onMessage)
                     "message_deleted" -> obj.optStr("channelId")?.let(onMessage)
                     "dm_message_deleted" -> obj.optStr("dmChannelId")?.let(onMessage)
@@ -94,6 +118,7 @@ internal class DmUnreadConnection(
         val prev = synchronized(lock) {
             val old = socket
             selfId = null
+            selfUsername = null
             entries.clear()
             clearVoiceStateLocked()
             socket = http.newWebSocket(req, listener)
@@ -116,6 +141,7 @@ internal class DmUnreadConnection(
             val old = socket
             socket = null
             selfId = null
+            selfUsername = null
             entries.clear()
             clearVoiceStateLocked()
             old
@@ -403,6 +429,7 @@ internal class DmUnreadConnection(
     private fun handleReady(webSocket: WebSocket, obj: JSONObject) {
         val channels = obj.optJSONArray("dmChannels") ?: return
         val readySelf = obj.optJSONObject("user")?.optStr("id")
+        val readyUsername = obj.optJSONObject("user")?.optStr("username")
         val counts = obj.optJSONObject("unreadCounts")
         val next = LinkedHashMap<String, DmUnreadEntry>(channels.length())
         for (i in 0 until channels.length()) {
@@ -420,16 +447,55 @@ internal class DmUnreadConnection(
                 }
             }
             val isGroup = ch.optBoolean("isGroup", false) || ch.optStr("ownerId") != null || (members?.length() ?: 0) > 2
-            val title = ch.optStr("name") ?: peerNames.joinToString(", ").ifBlank { if (isGroup) "그룹 메시지" else "" }
+            val title = ch.optStr("name") ?: peerNames.joinToString(", ").ifBlank { if (isGroup) AppStrings.get(R.string.common_group_dm) else "" }
             val last = ch.optJSONObject("lastMessage")
             val unread = counts?.optInt(id, 0)?.coerceAtLeast(0) ?: 0
             next[id] = DmUnreadEntry(id, isGroup, peerIds, title, unread, last?.optStr("id"), last?.rawStr("content"), last?.optStr("createdAt"))
         }
         val snapshot = synchronized(lock) {
             if (webSocket !== socket) return
-            selfId = readySelf; entries.clear(); entries.putAll(next); entries.values.toList()
+            selfId = readySelf; selfUsername = readyUsername; entries.clear(); entries.putAll(next); entries.values.toList()
         }
         onState(snapshot)
+    }
+
+    private fun dispatchIncomingSound(msg: JSONObject, conversationId: String, isDm: Boolean) {
+        val (myId, myUsername) = synchronized(lock) { selfId to selfUsername }
+        val authorId = msg.optStr("userId") ?: msg.optJSONObject("user")?.optStr("id")
+        if (myId != null && authorId == myId) return
+        val content = msg.rawStr("content").orEmpty()
+        val mentionsSelf = isDm || isSelfMentioned(msg, content, myId, myUsername)
+        onIncomingMessageSound(IncomingMessageSoundEvent(conversationId = conversationId, isDm = isDm, mentionsSelf = mentionsSelf))
+    }
+
+    private fun isSelfMentioned(msg: JSONObject, content: String, myId: String?, myUsername: String?): Boolean {
+        val mentionsArr = msg.optJSONArray("mentions")
+        if (mentionsArr != null && myId != null) {
+            for (i in 0 until mentionsArr.length()) {
+                val item = mentionsArr.opt(i)
+                val mentionedId = when (item) {
+                    is String -> item.trim()
+                    is JSONObject -> item.optStr("id") ?: item.optStr("userId")
+                    else -> null
+                }
+                if (mentionedId == myId) return true
+            }
+        }
+        if (content.contains("@everyone", ignoreCase = true) || content.contains("@here", ignoreCase = true)) {
+            return true
+        }
+        if (!myUsername.isNullOrBlank()) {
+            val token = "@$myUsername"
+            var idx = content.indexOf(token, ignoreCase = true)
+            while (idx >= 0) {
+                val beforeOk = idx == 0 || !content[idx - 1].isLetterOrDigit()
+                val afterIdx = idx + token.length
+                val afterOk = afterIdx >= content.length || (!content[afterIdx].isLetterOrDigit() && content[afterIdx] != '_')
+                if (beforeOk && afterOk) return true
+                idx = content.indexOf(token, startIndex = idx + 1, ignoreCase = true)
+            }
+        }
+        return false
     }
 
     private fun applyCounts(webSocket: WebSocket, event: JSONObject) {
