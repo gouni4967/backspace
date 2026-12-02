@@ -550,7 +550,7 @@ class ChatAttachmentsTest {
         }) { baseUrl ->
             val origin = TusAttachmentUploader.resolveOrigin(null, baseUrl, allowHttpForTest = true)
             val cancelledFlag = CompletableDeferred<Boolean>()
-            val job = launch {
+            val job = launch(kotlinx.coroutines.Dispatchers.IO) {
                 try {
                     TusAttachmentUploader.uploadStream(
                         client = OkHttpClient(),
