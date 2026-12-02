@@ -1,13 +1,16 @@
 package com.backspace.mobile
 
 import com.backspace.mobile.data.ChatAttachment
-import com.sun.net.httpserver.HttpExchange
-import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,34 +18,45 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.net.InetSocketAddress
+import java.io.ByteArrayOutputStream
+import java.net.URI
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 class ChatImageAttachmentsTest {
 
-    private fun withTestServer(
-        handler: (HttpExchange) -> Unit,
-        block: (baseUrl: String) -> Unit,
-    ) {
-        val pool = Executors.newCachedThreadPool()
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.executor = pool
-        server.createContext("/") { exchange ->
-            try {
-                handler(exchange)
-            } finally {
-                exchange.close()
-            }
+    private class TestExchange(request: RecordedRequest) {
+        val requestMethod = request.method
+        val requestURI = URI.create(requireNotNull(request.path))
+        val requestHeaders = request.headers
+        val requestBody = request.body.inputStream()
+        val responseHeaders = okhttp3.Headers.Builder()
+        val responseBody = ByteArrayOutputStream()
+        private var status = 500
+
+        fun sendResponseHeaders(code: Int, length: Long) {
+            status = code
+            responseHeaders.set("Content-Length", length.coerceAtLeast(0).toString())
         }
-        server.start()
-        try {
-            block("http://127.0.0.1:${server.address.port}")
-        } finally {
-            server.stop(0)
-            pool.shutdownNow()
+
+        fun response(): MockResponse = MockResponse()
+            .setResponseCode(status)
+            .setHeaders(responseHeaders.build())
+            .apply { if (responseBody.size() > 0) setBody(Buffer().write(responseBody.toByteArray())) }
+    }
+
+    private suspend fun withTestServer(
+        handler: (TestExchange) -> Unit,
+        block: suspend (baseUrl: String) -> Unit,
+    ) {
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    TestExchange(request).apply(handler).response()
+            }
+            server.start()
+            block(server.url("/").toString().trimEnd('/'))
         }
     }
 
@@ -346,7 +360,7 @@ class ChatImageAttachmentsTest {
         val slowRelease = CountDownLatch(1)
 
         withTestServer({ ex ->
-            seenAuth.set(ex.requestHeaders.getFirst("Authorization"))
+            seenAuth.set(ex.requestHeaders.get("Authorization"))
             when (ex.requestURI.path) {
                 "/api/uploads/trusted.png" -> {
                     ex.responseHeaders.add("Content-Type", "image/png")
@@ -473,7 +487,7 @@ class ChatImageAttachmentsTest {
                 allowHttpForTest = true,
             )!!
             val cancelled = CompletableDeferred<Boolean>()
-            val job = launch {
+            val job = launch(kotlinx.coroutines.Dispatchers.IO) {
                 try {
                     ChatImageAttachments.fetchBoundedImageBytes(
                         client = client,
