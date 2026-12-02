@@ -26,13 +26,57 @@ enum class ScreenShareVideoState {
     UNSUPPORTED,
 }
 
+enum class LocalScreenSharePhase {
+    IDLE,
+    STARTING,
+    ACTIVE,
+}
+
+enum class LocalScreenShareAudioPhase {
+    OFF,
+    STARTING,
+    ACTIVE,
+    UNAVAILABLE,
+}
+
+data class LocalScreenShareState(
+    val phase: LocalScreenSharePhase = LocalScreenSharePhase.IDLE,
+    val trackSid: String? = null,
+    val canShare: Boolean = true,
+    val statusMessage: String? = null,
+    val isError: Boolean = false,
+    val audioPhase: LocalScreenShareAudioPhase = LocalScreenShareAudioPhase.OFF,
+    val audioTrackSid: String? = null,
+    val audioStatusMessage: String? = null,
+) {
+    val isActive: Boolean get() = phase == LocalScreenSharePhase.ACTIVE
+    val isStarting: Boolean get() = phase == LocalScreenSharePhase.STARTING
+    val isAudioActive: Boolean get() = audioPhase == LocalScreenShareAudioPhase.ACTIVE
+    val isAudioStarting: Boolean get() = audioPhase == LocalScreenShareAudioPhase.STARTING
+}
+
 data class RemoteAudioMix(
     val volumePercent: Int = DEFAULT_VOLUME_PERCENT,
     val muted: Boolean = false,
 ) {
+    val isEffectivelyMuted: Boolean
+        get() = muted || volumePercent.coerceIn(MIN_VOLUME_PERCENT, MAX_VOLUME_PERCENT) <= 0
+
     fun effectiveGain(): Double {
         val clamped = volumePercent.coerceIn(MIN_VOLUME_PERCENT, MAX_VOLUME_PERCENT)
         return if (muted || clamped <= 0) 0.0 else clamped / 100.0
+    }
+
+    fun toggleMute(): RemoteAudioMix {
+        val clamped = volumePercent.coerceIn(MIN_VOLUME_PERCENT, MAX_VOLUME_PERCENT)
+        return if (muted || clamped <= 0) {
+            RemoteAudioMix(
+                volumePercent = if (clamped <= 0) DEFAULT_VOLUME_PERCENT else clamped,
+                muted = false,
+            )
+        } else {
+            RemoteAudioMix(volumePercent = clamped, muted = true)
+        }
     }
 
     companion object {
@@ -84,6 +128,7 @@ data class VoiceUiState(
     val participants: List<String> = emptyList(),
     val participantTiles: List<VoiceParticipant> = emptyList(),
     val screenShareTiles: List<VoiceScreenShareTile> = emptyList(),
+    val localScreenShare: LocalScreenShareState = LocalScreenShareState(),
     val message: String? = null,
     val activeOutputDeviceName: String? = null,
 )

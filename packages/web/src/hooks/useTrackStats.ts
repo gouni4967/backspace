@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { Track } from 'livekit-client';
+import { screenShareAudioOwnerIdentity } from '@backspace/shared/src/livekit';
 import { getActiveRoom } from './useLiveKit';
 import { discoverPeerConnections } from '../utils/livekitInternals';
 
@@ -252,14 +253,15 @@ export function useTrackStats(enabled: boolean): TrackStatsSnapshot | null {
 
       // Remote tracks
       for (const [, rp] of room.remoteParticipants) {
-        const name = parseUsername(rp.identity);
+        const effectiveIdentity = screenShareAudioOwnerIdentity(rp.identity, rp.metadata) ?? rp.identity;
+        const name = parseUsername(effectiveIdentity);
         for (const pub of rp.trackPublications.values()) {
           const mst = pub.track?.mediaStreamTrack;
           if (mst) {
             identityMap.set(mst.id, {
               source: mapSource(pub.source),
               direction: 'recv',
-              participantIdentity: rp.identity,
+              participantIdentity: effectiveIdentity,
               participantName: name,
             });
           }

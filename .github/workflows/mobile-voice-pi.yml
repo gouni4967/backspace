@@ -8,7 +8,7 @@ permissions:
   packages: write
 jobs:
   publish-preview:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/mobile-voice-check'
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/android-screen-share'
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -27,4 +27,4 @@ jobs:
         run: |
           docker buildx build --platform linux/arm64 --push \
             --build-arg "BACKSPACE_COMMIT=$BACKSPACE_COMMIT" \
-            --tag "ghcr.io/gouni4967/backspace:voice-recovery-$BACKSPACE_COMMIT" .
+            --tag "ghcr.io/gouni4967/backspace:screen-share-$BACKSPACE_COMMIT" .

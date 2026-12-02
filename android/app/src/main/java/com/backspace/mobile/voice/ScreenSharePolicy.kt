@@ -1,0 +1,205 @@
+package com.backspace.mobile.voice
+
+import android.content.pm.ServiceInfo
+import android.os.Build
+import io.livekit.android.room.track.Track
+import java.nio.charset.StandardCharsets
+import java.util.Base64
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+enum class DeviceAudioShareSupport {
+    SUPPORTED_OPT_IN,
+    UNSUPPORTED_ANDROID_VERSION,
+}
+
+object ScreenSharePolicy {
+    const val DEFAULT_MAX_LONG_SIDE_PX = 1280
+    const val MIN_DIMENSION_PX = 64
+    const val DEFAULT_FPS = 30
+    const val DEFAULT_MAX_BITRATE_BPS = 2_500_000
+    const val SCREEN_SHARE_AUDIO_BITRATE_BPS = 96_000
+    const val SCREEN_SHARE_AUDIO_TOKEN_PURPOSE = "screen_share_audio"
+    const val SCREEN_SHARE_AUDIO_IDENTITY_SUFFIX = ":screen_share_audio"
+    const val SCREEN_SHARE_AUDIO_METADATA_KIND = "screen_share_audio"
+
+    fun computeCaptureDimensions(
+        displayWidth: Int,
+        displayHeight: Int,
+        maxLongSide: Int = DEFAULT_MAX_LONG_SIDE_PX,
+    ): Pair<Int, Int> {
+        val safeW = displayWidth.coerceAtLeast(MIN_DIMENSION_PX)
+        val safeH = displayHeight.coerceAtLeast(MIN_DIMENSION_PX)
+        val cap = maxLongSide.coerceAtLeast(MIN_DIMENSION_PX)
+        val longSide = max(safeW, safeH)
+        val scale = if (longSide > cap) cap.toDouble() / longSide.toDouble() else 1.0
+        val scaledW = makeEven((safeW * scale).roundToInt().coerceAtLeast(MIN_DIMENSION_PX))
+        val scaledH = makeEven((safeH * scale).roundToInt().coerceAtLeast(MIN_DIMENSION_PX))
+        return scaledW to scaledH
+    }
+
+    private fun makeEven(value: Int): Int {
+        val aligned = value and 1.inv()
+        return aligned.coerceAtLeast(MIN_DIMENSION_PX)
+    }
+
+    fun foregroundServiceTypeFor(sdkInt: Int, includeMediaProjection: Boolean): Int = when {
+        sdkInt >= Build.VERSION_CODES.R -> {
+            if (includeMediaProjection) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+        }
+        sdkInt >= Build.VERSION_CODES.Q -> {
+            if (includeMediaProjection) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
+        }
+        else -> 0
+    }
+
+    fun canPublishScreenShare(
+        canPublish: Boolean?,
+        canPublishSources: List<Track.Source>?,
+        channelAllowsStream: Boolean?,
+    ): Boolean {
+        if (channelAllowsStream == false) return false
+        if (canPublish == false) return false
+        if (canPublishSources != null && canPublishSources.isNotEmpty()) {
+            return Track.Source.SCREEN_SHARE in canPublishSources
+        }
+        return true
+    }
+
+    fun canPublishScreenShareAudio(
+        canPublish: Boolean?,
+        canPublishSources: List<Track.Source>?,
+        channelAllowsStream: Boolean?,
+    ): Boolean {
+        if (channelAllowsStream == false) return false
+        if (canPublish == false) return false
+        if (canPublishSources != null && canPublishSources.isNotEmpty()) {
+            return Track.Source.SCREEN_SHARE_AUDIO in canPublishSources
+        }
+        return true
+    }
+
+    fun deviceAudioShareSupport(sdkInt: Int): DeviceAudioShareSupport =
+        if (sdkInt >= Build.VERSION_CODES.Q) {
+            DeviceAudioShareSupport.SUPPORTED_OPT_IN
+        } else {
+            DeviceAudioShareSupport.UNSUPPORTED_ANDROID_VERSION
+        }
+
+    fun screenShareAudioPublisherIdentity(ownerIdentity: String): String =
+        "$ownerIdentity$SCREEN_SHARE_AUDIO_IDENTITY_SUFFIX"
+
+    fun isScreenShareAudioCompanionIdentity(identity: String?): Boolean {
+        val value = identity?.trim().orEmpty()
+        return value.length > SCREEN_SHARE_AUDIO_IDENTITY_SUFFIX.length &&
+            value.endsWith(SCREEN_SHARE_AUDIO_IDENTITY_SUFFIX)
+    }
+
+    /**
+     * Resolve the owner's primary LiveKit identity for a dedicated screen-share-audio
+     * publisher participant, or null for any regular participant.
+     */
+    fun screenShareAudioOwnerIdentity(identity: String?, metadata: String? = null): String? {
+        val value = identity?.trim().orEmpty()
+        if (!isScreenShareAudioCompanionIdentity(value)) return null
+        val derivedOwner = value.removeSuffix(SCREEN_SHARE_AUDIO_IDENTITY_SUFFIX)
+        if (derivedOwner.isBlank()) return null
+
+        val rawMeta = metadata?.trim()
+        if (!rawMeta.isNullOrEmpty()) {
+            val kind = extractJsonStringField(rawMeta, "kind")
+            if (kind != null) {
+                if (kind != SCREEN_SHARE_AUDIO_METADATA_KIND) return null
+                val metaOwner = extractJsonStringField(rawMeta, "ownerIdentity")
+                if (!metaOwner.isNullOrEmpty() && metaOwner != derivedOwner) return null
+            } else if (rawMeta.startsWith("{") && rawMeta.endsWith("}")) {
+                // Valid JSON object missing expected kind -> reject
+                return null
+            }
+        }
+
+        return derivedOwner
+    }
+
+    /**
+     * Extract the `sub` claim (LiveKit participant identity) from a JWT payload without
+     * verifying the signature (signature is verified by LiveKit SFU; this check only guards
+     * against older servers that ignore `purpose` and return the primary identity).
+     */
+    fun extractJwtSubject(jwt: String): String? {
+        val parts = jwt.trim().split('.')
+        if (parts.size < 2) return null
+        return runCatching {
+            val payloadBytes = Base64.getUrlDecoder().decode(parts[1])
+            val payloadText = String(payloadBytes, StandardCharsets.UTF_8)
+            extractJsonStringField(payloadText, "sub")?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    internal fun extractJsonStringField(json: String, fieldName: String): String? {
+        val pattern = Regex(""""${Regex.escape(fieldName)}"\s*:\s*"((?:\\.|[^"\\])*)"""")
+        val match = pattern.find(json) ?: return null
+        val raw = match.groupValues[1]
+        if (!raw.contains('\\')) return raw
+        val sb = StringBuilder(raw.length)
+        var i = 0
+        while (i < raw.length) {
+            val c = raw[i]
+            if (c == '\\' && i + 1 < raw.length) {
+                when (val next = raw[i + 1]) {
+                    '"', '\\', '/' -> { sb.append(next); i += 2 }
+                    'b' -> { sb.append('\b'); i += 2 }
+                    'f' -> { sb.append('\u000C'); i += 2 }
+                    'n' -> { sb.append('\n'); i += 2 }
+                    'r' -> { sb.append('\r'); i += 2 }
+                    't' -> { sb.append('\t'); i += 2 }
+                    'u' -> {
+                        if (i + 5 < raw.length) {
+                            val code = raw.substring(i + 2, i + 6).toIntOrNull(16)
+                            if (code != null) {
+                                sb.append(code.toChar())
+                                i += 6
+                                continue
+                            }
+                        }
+                        sb.append(c); i++
+                    }
+                    else -> { sb.append(next); i += 2 }
+                }
+            } else {
+                sb.append(c)
+                i++
+            }
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Confirm that a token fetched for the dedicated screen-share-audio publisher carries
+     * a distinct companion identity owned by [primaryIdentity] (when known).
+     */
+    fun validateCompanionTokenSubject(jwt: String, primaryIdentity: String?): String? {
+        val subject = extractJwtSubject(jwt) ?: return null
+        val owner = screenShareAudioOwnerIdentity(subject) ?: return null
+        val expectedOwner = primaryIdentity?.trim().orEmpty()
+        if (expectedOwner.isNotEmpty() && (subject == expectedOwner || owner != expectedOwner)) {
+            return null
+        }
+        return subject
+    }
+
+    fun selectPipScreenShareIndex(tiles: List<VoiceScreenShareTile>): Int {
+        if (tiles.isEmpty()) return -1
+        val liveVideo = tiles.indexOfFirst {
+            it.videoTrackSid != null && it.videoState == ScreenShareVideoState.LIVE
+        }
+        if (liveVideo >= 0) return liveVideo
+        val anyVideo = tiles.indexOfFirst { it.videoTrackSid != null }
+        if (anyVideo >= 0) return anyVideo
+        return 0
+    }
+}

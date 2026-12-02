@@ -329,6 +329,7 @@
     <string name="voice_bar_error">Error</string>
     <string name="voice_bar_participants">Participants: %1$s</string>
     <string name="voice_bar_screen_shares">%1$d screen shares</string>
+    <string name="voice_bar_sharing_self">Sharing your screen</string>
 
     <string name="active_voice_eyebrow">BACKSPACE · VOICE CHANNEL</string>
     <string name="active_voice_minimize_desc">Minimize voice view</string>
@@ -391,6 +392,47 @@
     <string name="voice_service_device_earpiece">Earpiece</string>
     <string name="voice_service_notif_channel_name">Backspace Voice Call</string>
     <string name="voice_service_notif_title">Voice Channel: %1$s</string>
+    <string name="voice_service_sharing_muted">Sharing screen · Muted</string>
+    <string name="voice_service_sharing_mic_on">Sharing screen · Mic On</string>
+    <string name="voice_service_sharing_audio_muted">Sharing screen + audio · Muted</string>
+    <string name="voice_service_sharing_audio_mic_on">Sharing screen + audio · Mic On</string>
+    <string name="voice_service_screen_share_starting">Starting screen share…</string>
+    <string name="voice_service_screen_share_no_permission">You do not have permission to share your screen in this channel</string>
+    <string name="voice_service_screen_share_stopped_by_system">Screen sharing was stopped by the system</string>
+    <string name="voice_service_screen_share_stopped_reconnect">Screen sharing ended while reconnecting. Start again if needed.</string>
+    <string name="voice_service_screen_share_revoked">Screen sharing stopped because streaming permission was revoked</string>
+    <string name="voice_service_screen_share_publish_failed">Failed to publish screen share track</string>
+    <string name="voice_service_screen_share_consent_error">Screen capture consent or foreground service was rejected</string>
+    <string name="voice_service_screen_share_failed">Could not start screen sharing</string>
+    <string name="voice_service_screen_share_failed_detail">Could not start screen sharing (%1$s)</string>
+    <string name="voice_service_screen_share_audio_revoked">Internal audio stopped due to missing permission (video continues)</string>
+    <string name="voice_service_screen_share_audio_stopped">Internal device audio stopped (video continues)</string>
+    <string name="voice_service_screen_share_audio_failed">Could not start internal device audio; sharing video only</string>
+    <string name="voice_service_screen_share_audio_failed_detail">Internal device audio failed (%1$s) · video continues</string>
+    <string name="voice_service_screen_share_audio_server_unsupported">Server does not support separate SCREEN_SHARE_AUDIO publishing yet; sharing video only</string>
+    <string name="screen_share_start_short">Share</string>
+    <string name="screen_share_start_desc">Start sharing your Android screen</string>
+    <string name="screen_share_stop_short">Stop Share</string>
+    <string name="screen_share_stop_desc">Stop screen sharing</string>
+    <string name="screen_share_starting_short">Starting…</string>
+    <string name="screen_share_active_title">Sharing your screen</string>
+    <string name="screen_share_active_detail">Streaming video only (SCREEN_SHARE). Your microphone remains independent and no internal device audio is captured.</string>
+    <string name="screen_share_active_detail_with_audio">Streaming screen video (SCREEN_SHARE) and internal device audio (SCREEN_SHARE_AUDIO) on separate tracks. Your microphone stays independent.</string>
+    <string name="screen_share_active_detail_audio_starting">Streaming screen video · connecting internal device audio (SCREEN_SHARE_AUDIO)…</string>
+    <string name="screen_share_starting_title">Starting screen share…</string>
+    <string name="screen_share_starting_detail">Preparing screen capture and LiveKit video track.</string>
+    <string name="screen_share_confirm_title">Start Screen Share</string>
+    <string name="screen_share_confirm_body">After Android system confirmation, your screen will be shared as a video track (SCREEN_SHARE). Your microphone stays independent and controlled by Mute/Unmute.</string>
+    <string name="screen_share_confirm_start">Continue</string>
+    <string name="screen_share_audio_limit_title">Internal Device Audio Notice</string>
+    <string name="screen_share_audio_limit_old_android">Android 10 or higher is required for internal playback capture. Only screen video will be shared and no device audio will be captured.</string>
+    <string name="screen_share_audio_opt_in_label">Share internal device audio</string>
+    <string name="screen_share_audio_opt_in_desc">When enabled, captures media/game playback on a separate SCREEN_SHARE_AUDIO track (microphone stays untouched and Backspace voice playback is excluded). Apps opting out, DRM audio, and voice calls cannot be captured by Android.</string>
+    <string name="screen_share_audio_toggle_on">Enable internal audio</string>
+    <string name="screen_share_audio_toggle_off">Disable internal audio</string>
+    <string name="screen_share_audio_starting_short">Connecting device audio…</string>
+    <string name="screen_share_consent_cancelled">Screen sharing cancelled</string>
+    <string name="screen_share_unavailable_device">Screen sharing is unavailable on this device</string>
 
     <!-- Settings Navigation & Account -->
     <string name="settings_title">Settings</string>

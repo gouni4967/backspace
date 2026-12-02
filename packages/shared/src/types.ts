@@ -970,8 +970,12 @@ export interface JoinSpaceRequest {
   inviteCode: string;
 }
 
+export type LiveKitTokenPurpose = 'voice' | 'screen_share_audio';
+
 export interface LiveKitTokenRequest {
-  channelId: string;
+  channelId?: string;
+  dmChannelId?: string;
+  purpose?: LiveKitTokenPurpose;
 }
 
 export interface LiveKitTokenResponse {

@@ -5,6 +5,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -20,8 +21,14 @@ import android.widget.SeekBar
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
+import com.backspace.mobile.voice.DeviceAudioShareSupport
+import com.backspace.mobile.voice.LocalScreenShareAudioPhase
+import com.backspace.mobile.voice.LocalScreenSharePhase
+import com.backspace.mobile.voice.LocalScreenShareState
 import com.backspace.mobile.voice.RemoteAudioMix
 import com.backspace.mobile.voice.RemoteAudioTrackType
+import com.backspace.mobile.voice.ScreenSharePolicy
 import com.backspace.mobile.voice.ScreenShareVideoState
 import com.backspace.mobile.voice.VoiceParticipant
 import com.backspace.mobile.voice.VoicePhase
@@ -38,6 +45,9 @@ internal class ActiveVoicePane(
     private val onVisibilityChanged: () -> Unit,
     private val onRemoteAudioMixChanged: (String, RemoteAudioTrackType, Int, Boolean) -> Unit,
     private val onEnterPip: (() -> Unit)? = null,
+    private val onRequestStartScreenShare: (Boolean) -> Unit = {},
+    private val onStopScreenShare: () -> Unit = {},
+    private val onToggleScreenShareAudio: (Boolean) -> Unit = {},
 ) : LinearLayout(act) {
 
     private val backCb = object : OnBackPressedCallback(false) {
@@ -46,8 +56,11 @@ internal class ActiveVoicePane(
 
     private var renderedSessionId: Long = 0L
     private var inPipMode: Boolean = false
+    private var currentScreenShares: List<VoiceScreenShareTile> = emptyList()
+    private var currentLocalScreenShare: LocalScreenShareState = LocalScreenShareState()
     private val screenShareHolders = LinkedHashMap<String, ScreenShareTileHolder>()
     private var activeMicDialog: MicVolumeDialogHolder? = null
+    private var screenShareConfirmDialog: Dialog? = null
 
     private val titleView = label(20f, COLOR_TEXT, bold = true).apply {
         maxLines = 1
@@ -93,6 +106,63 @@ internal class ActiveVoicePane(
         setPadding(dp(12), dp(9), dp(12), dp(9))
         visibility = GONE
     }
+    private val localShareBadge = label(10f, Color.WHITE, bold = true).apply {
+        setPadding(dp(8), dp(3), dp(8), dp(3))
+    }
+    private val localShareTitle = label(14f, COLOR_TEXT, bold = true).apply {
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+    }
+    private val localShareStopBtn = label(11f, Color.WHITE, bold = true).apply {
+        text = act.getString(R.string.screen_share_stop_short)
+        contentDescription = act.getString(R.string.screen_share_stop_desc)
+        gravity = Gravity.CENTER
+        setPadding(dp(12), dp(6), dp(12), dp(6))
+        background = rect(COLOR_DANGER, null, 10)
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { onStopScreenShare() }
+    }
+    private val localShareDetail = label(12f, COLOR_MUTED).apply {
+        setPadding(0, dp(8), 0, 0)
+    }
+    private val localShareAudioStatus = label(11.5f, COLOR_WARN).apply {
+        setPadding(0, dp(6), 0, 0)
+        visibility = GONE
+    }
+    private val localShareAudioToggleBtn = label(11.5f, COLOR_TEXT, bold = true).apply {
+        gravity = Gravity.CENTER
+        setPadding(dp(12), dp(7), dp(12), dp(7))
+        background = rect(COLOR_SURFACE, COLOR_STROKE, 10)
+        isClickable = true
+        isFocusable = true
+        visibility = GONE
+        setOnClickListener {
+            val enableNext = !currentLocalScreenShare.isAudioActive
+            onToggleScreenShareAudio(enableNext)
+        }
+    }
+    private val localShareCard = LinearLayout(act).apply {
+        orientation = VERTICAL
+        setPadding(dp(12), dp(12), dp(12), dp(12))
+        background = rect(COLOR_CARD, COLOR_ACCENT, 18, strokeDp = 2)
+        visibility = GONE
+        val headerRow = LinearLayout(act).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(localShareBadge, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = dp(8) })
+            addView(localShareTitle, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+            addView(localShareStopBtn, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        }
+        addView(headerRow, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        addView(localShareDetail, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        addView(localShareAudioStatus, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        addView(localShareAudioToggleBtn, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+    }
+    private val localShareNoticeBanner = label(12f, COLOR_MUTED).apply {
+        setPadding(dp(12), dp(9), dp(12), dp(9))
+        visibility = GONE
+    }
     private val screenShareHeader = label(12f, COLOR_LAVENDER, bold = true).apply {
         setPadding(dp(2), dp(2), dp(2), dp(8))
         visibility = GONE
@@ -111,12 +181,21 @@ internal class ActiveVoicePane(
     private val scrollContent = LinearLayout(act).apply {
         orientation = VERTICAL
         setPadding(0, dp(8), 0, dp(12))
+        addView(localShareCard, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
+        addView(localShareNoticeBanner, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
         addView(screenShareHeader, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(screenShareContainer, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(participantsHeader, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(tilesContainer, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
     private val muteBtn = dockButton { onToggleMute() }
+    private val screenShareBtn = dockButton {
+        when (currentLocalScreenShare.phase) {
+            LocalScreenSharePhase.ACTIVE -> onStopScreenShare()
+            LocalScreenSharePhase.STARTING -> Unit
+            LocalScreenSharePhase.IDLE -> if (currentLocalScreenShare.canShare) openScreenShareConfirmDialog()
+        }
+    }
     private val chatBtn = dockButton { onOpenChat() }
     private val hangUpBtn = dockButton { onHangUp() }
 
@@ -163,9 +242,10 @@ internal class ActiveVoicePane(
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = rect(COLOR_CARD, COLOR_STROKE, 18)
-            setPadding(dp(10), dp(10), dp(10), dp(10))
-            addView(muteBtn, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
-            addView(chatBtn, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+            setPadding(dp(8), dp(10), dp(8), dp(10))
+            addView(muteBtn, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+            addView(screenShareBtn, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+            addView(chatBtn, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
             addView(hangUpBtn, LayoutParams(0, WRAP_CONTENT, 1f))
         }
 
@@ -179,9 +259,21 @@ internal class ActiveVoicePane(
     fun setPipMode(enabled: Boolean) {
         if (inPipMode == enabled) return
         inPipMode = enabled
-        if (enabled) dismissMicDialog()
+        if (enabled) {
+            dismissMicDialog()
+            dismissScreenShareConfirmDialog()
+        }
         applyPipLayout()
     }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (inPipMode && h > 0 && h != oldh) {
+            post { if (inPipMode) applyPipLayout() }
+        }
+    }
+
+    private fun pipViewportHeight(): Int = height.takeIf { it > 0 } ?: dp(180)
 
     private fun applyPipLayout() {
         val hasShares = screenShareHolders.isNotEmpty()
@@ -190,6 +282,8 @@ internal class ActiveVoicePane(
             topBar.visibility = GONE
             statusBanner.visibility = GONE
             dock.visibility = GONE
+            localShareCard.visibility = GONE
+            localShareNoticeBanner.visibility = GONE
             screenShareHeader.visibility = GONE
             participantsHeader.visibility = GONE
             tilesContainer.visibility = GONE
@@ -198,9 +292,21 @@ internal class ActiveVoicePane(
                 pipVoiceCard.visibility = GONE
                 scroll.visibility = VISIBLE
                 screenShareContainer.visibility = VISIBLE
-                screenShareHolders.values.forEachIndexed { idx, holder ->
-                    holder.root.visibility = if (idx == 0) VISIBLE else GONE
+                val preferredIndex = ScreenSharePolicy.selectPipScreenShareIndex(currentScreenShares)
+                    .coerceAtLeast(0)
+                val preferredKey = currentScreenShares.getOrNull(preferredIndex)?.key
+                var shownAny = false
+                screenShareHolders.entries.forEachIndexed { idx, (key, holder) ->
+                    val showThis = if (preferredKey != null) key == preferredKey else idx == 0
+                    holder.root.visibility = if (showThis) VISIBLE else GONE
+                    if (showThis) shownAny = true
                     holder.setPipMode(true)
+                }
+                if (!shownAny) {
+                    screenShareHolders.values.firstOrNull()?.let { holder ->
+                        holder.root.visibility = VISIBLE
+                        holder.setPipMode(true)
+                    }
                 }
             } else {
                 screenShareContainer.visibility = GONE
@@ -215,6 +321,7 @@ internal class ActiveVoicePane(
             scroll.visibility = VISIBLE
             scrollContent.setPadding(0, dp(8), 0, dp(12))
             tilesContainer.visibility = VISIBLE
+            renderLocalScreenShareCard(currentLocalScreenShare)
             screenShareHeader.visibility = if (hasShares) VISIBLE else GONE
             screenShareContainer.visibility = if (hasShares) VISIBLE else GONE
             screenShareHolders.values.forEach { holder ->
@@ -233,6 +340,7 @@ internal class ActiveVoicePane(
 
     fun close() {
         dismissMicDialog()
+        dismissScreenShareConfirmDialog()
         releaseRenderers()
         if (visibility == GONE) return
         visibility = GONE
@@ -243,6 +351,7 @@ internal class ActiveVoicePane(
     fun releaseRenderers() {
         screenShareHolders.values.forEach { it.detachAndReleaseRenderer() }
         screenShareHolders.clear()
+        currentScreenShares = emptyList()
         screenShareContainer.removeAllViews()
         screenShareContainer.visibility = GONE
         screenShareHeader.visibility = GONE
@@ -251,6 +360,7 @@ internal class ActiveVoicePane(
 
     fun dispose() {
         dismissMicDialog()
+        dismissScreenShareConfirmDialog()
         releaseRenderers()
     }
 
@@ -269,15 +379,18 @@ internal class ActiveVoicePane(
         canOpenChat: Boolean,
         canEnterPip: Boolean = false,
     ) {
+        currentLocalScreenShare = state.localScreenShare
+        currentScreenShares = screenShares
         val resolvedTitle = state.channelName?.takeIf { it.isNotBlank() } ?: act.getString(R.string.voice_channel_default)
         titleView.text = resolvedTitle
         pipVoiceTitle.text = resolvedTitle
+        val totalSharesCount = screenShares.size + if (state.localScreenShare.isActive) 1 else 0
         val (badgeText, badgeFill, badgeFg, badgeStroke) = when (state.phase) {
             VoicePhase.CONNECTING -> Badge(act.getString(R.string.voice_badge_connecting), COLOR_SURFACE, COLOR_TEXT, COLOR_STROKE)
             VoicePhase.CONNECTED -> {
                 val count = tiles.size.coerceAtLeast(1)
-                val txt = if (screenShares.isNotEmpty()) {
-                    act.getString(R.string.active_voice_joined_count_shares, count, screenShares.size)
+                val txt = if (totalSharesCount > 0) {
+                    act.getString(R.string.active_voice_joined_count_shares, count, totalSharesCount)
                 } else {
                     act.getString(R.string.active_voice_joined_count, count)
                 }
@@ -292,7 +405,11 @@ internal class ActiveVoicePane(
         statusBadge.background = rect(badgeFill, badgeStroke, 99)
         pipBtn.visibility = if (!inPipMode && onEnterPip != null && canEnterPip) VISIBLE else GONE
         val micSummary = act.getString(if (state.muted) R.string.voice_service_connected_muted else R.string.voice_service_connected_mic_on)
-        pipVoiceSub.text = "$badgeText\n$micSummary"
+        pipVoiceSub.text = if (state.localScreenShare.isActive) {
+            "$badgeText\n${act.getString(R.string.screen_share_active_title)}"
+        } else {
+            "$badgeText\n$micSummary"
+        }
 
         val bannerMsg = state.message?.takeIf { it.isNotBlank() }
         if (bannerMsg != null && !inPipMode) {
@@ -305,9 +422,11 @@ internal class ActiveVoicePane(
             statusBanner.visibility = GONE
         }
 
+        renderLocalScreenShareCard(state.localScreenShare)
         syncScreenShareTiles(state.sessionId, screenShares)
+        val hasAnyShareSection = screenShares.isNotEmpty() || state.localScreenShare.isActive || state.localScreenShare.isStarting
         participantsHeader.text = act.getString(R.string.active_voice_participants_header, tiles.size)
-        participantsHeader.visibility = if (!inPipMode && screenShares.isNotEmpty() && tiles.isNotEmpty()) VISIBLE else GONE
+        participantsHeader.visibility = if (!inPipMode && hasAnyShareSection && tiles.isNotEmpty()) VISIBLE else GONE
 
         tilesContainer.removeAllViews()
         if (tiles.isEmpty()) {
@@ -354,6 +473,7 @@ internal class ActiveVoicePane(
         syncActiveMicDialog(tiles)
 
         val connected = state.phase == VoicePhase.CONNECTED || state.phase == VoicePhase.RECONNECTING
+        val isRoomConnected = state.phase == VoicePhase.CONNECTED
         styleDockButton(
             muteBtn,
             text = act.getString(if (state.muted) R.string.voice_unmute else R.string.voice_mute),
@@ -362,6 +482,45 @@ internal class ActiveVoicePane(
             stroke = if (state.muted) COLOR_ACCENT else COLOR_STROKE,
             enabled = connected,
         )
+        when (state.localScreenShare.phase) {
+            LocalScreenSharePhase.ACTIVE -> {
+                styleDockButton(
+                    screenShareBtn,
+                    text = act.getString(R.string.screen_share_stop_short),
+                    fill = COLOR_ACTIVE,
+                    fg = COLOR_LAVENDER,
+                    stroke = COLOR_ACCENT,
+                    enabled = true,
+                )
+                screenShareBtn.contentDescription = act.getString(R.string.screen_share_stop_desc)
+            }
+            LocalScreenSharePhase.STARTING -> {
+                styleDockButton(
+                    screenShareBtn,
+                    text = act.getString(R.string.screen_share_starting_short),
+                    fill = COLOR_SURFACE,
+                    fg = COLOR_MUTED,
+                    stroke = COLOR_STROKE,
+                    enabled = false,
+                )
+                screenShareBtn.contentDescription = act.getString(R.string.screen_share_starting_short)
+            }
+            LocalScreenSharePhase.IDLE -> {
+                val shareAllowed = isRoomConnected && state.localScreenShare.canShare
+                styleDockButton(
+                    screenShareBtn,
+                    text = act.getString(R.string.screen_share_start_short),
+                    fill = COLOR_SURFACE,
+                    fg = COLOR_TEXT,
+                    stroke = COLOR_STROKE,
+                    enabled = shareAllowed,
+                )
+                screenShareBtn.contentDescription = act.getString(
+                    if (state.localScreenShare.canShare) R.string.screen_share_start_desc
+                    else R.string.voice_service_screen_share_no_permission,
+                )
+            }
+        }
         styleDockButton(
             chatBtn,
             text = act.getString(R.string.active_voice_chat),
@@ -379,6 +538,200 @@ internal class ActiveVoicePane(
             enabled = true,
         )
         if (inPipMode) applyPipLayout()
+    }
+
+    private fun renderLocalScreenShareCard(localShare: LocalScreenShareState) {
+        if (inPipMode) {
+            localShareCard.visibility = GONE
+            localShareNoticeBanner.visibility = GONE
+            return
+        }
+        val audioSupported = ScreenSharePolicy.deviceAudioShareSupport(Build.VERSION.SDK_INT) ==
+            DeviceAudioShareSupport.SUPPORTED_OPT_IN
+        when (localShare.phase) {
+            LocalScreenSharePhase.ACTIVE -> {
+                localShareCard.visibility = VISIBLE
+                localShareNoticeBanner.visibility = GONE
+                localShareBadge.text = "LIVE"
+                localShareBadge.setTextColor(Color.WHITE)
+                localShareBadge.background = rect(COLOR_DANGER, null, 8)
+                localShareTitle.text = act.getString(R.string.screen_share_active_title)
+                localShareDetail.text = when (localShare.audioPhase) {
+                    LocalScreenShareAudioPhase.ACTIVE -> act.getString(R.string.screen_share_active_detail_with_audio)
+                    LocalScreenShareAudioPhase.STARTING -> act.getString(R.string.screen_share_active_detail_audio_starting)
+                    LocalScreenShareAudioPhase.OFF,
+                    LocalScreenShareAudioPhase.UNAVAILABLE,
+                    -> act.getString(R.string.screen_share_active_detail)
+                }
+                val audioMsg = localShare.audioStatusMessage?.takeIf { it.isNotBlank() }
+                if (audioMsg != null) {
+                    localShareAudioStatus.text = audioMsg
+                    localShareAudioStatus.visibility = VISIBLE
+                } else {
+                    localShareAudioStatus.visibility = GONE
+                }
+                if (audioSupported) {
+                    localShareAudioToggleBtn.visibility = VISIBLE
+                    when (localShare.audioPhase) {
+                        LocalScreenShareAudioPhase.ACTIVE -> {
+                            localShareAudioToggleBtn.text = act.getString(R.string.screen_share_audio_toggle_off)
+                            localShareAudioToggleBtn.setTextColor(COLOR_LAVENDER)
+                            localShareAudioToggleBtn.background = rect(COLOR_ACTIVE, COLOR_ACCENT, 10)
+                            localShareAudioToggleBtn.isEnabled = true
+                            localShareAudioToggleBtn.alpha = 1f
+                        }
+                        LocalScreenShareAudioPhase.STARTING -> {
+                            localShareAudioToggleBtn.text = act.getString(R.string.screen_share_audio_starting_short)
+                            localShareAudioToggleBtn.setTextColor(COLOR_MUTED)
+                            localShareAudioToggleBtn.background = rect(COLOR_SURFACE, COLOR_STROKE, 10)
+                            localShareAudioToggleBtn.isEnabled = false
+                            localShareAudioToggleBtn.alpha = 0.6f
+                        }
+                        LocalScreenShareAudioPhase.OFF,
+                        LocalScreenShareAudioPhase.UNAVAILABLE,
+                        -> {
+                            localShareAudioToggleBtn.text = act.getString(R.string.screen_share_audio_toggle_on)
+                            localShareAudioToggleBtn.setTextColor(COLOR_TEXT)
+                            localShareAudioToggleBtn.background = rect(COLOR_SURFACE, COLOR_STROKE, 10)
+                            localShareAudioToggleBtn.isEnabled = true
+                            localShareAudioToggleBtn.alpha = 1f
+                        }
+                    }
+                } else {
+                    localShareAudioToggleBtn.visibility = GONE
+                }
+                localShareStopBtn.visibility = VISIBLE
+            }
+            LocalScreenSharePhase.STARTING -> {
+                localShareCard.visibility = VISIBLE
+                localShareNoticeBanner.visibility = GONE
+                localShareBadge.text = act.getString(R.string.voice_badge_connecting)
+                localShareBadge.setTextColor(COLOR_LAVENDER)
+                localShareBadge.background = rect(COLOR_ACTIVE, COLOR_ACCENT, 8)
+                localShareTitle.text = act.getString(R.string.screen_share_starting_title)
+                localShareDetail.text = act.getString(R.string.screen_share_starting_detail)
+                localShareAudioStatus.visibility = GONE
+                localShareAudioToggleBtn.visibility = GONE
+                localShareStopBtn.visibility = VISIBLE
+            }
+            LocalScreenSharePhase.IDLE -> {
+                localShareCard.visibility = GONE
+                localShareAudioStatus.visibility = GONE
+                localShareAudioToggleBtn.visibility = GONE
+                val msg = localShare.statusMessage?.takeIf { it.isNotBlank() }
+                if (msg != null) {
+                    localShareNoticeBanner.text = msg
+                    localShareNoticeBanner.setTextColor(if (localShare.isError) COLOR_ERR_FG else COLOR_LAVENDER)
+                    localShareNoticeBanner.background = rect(
+                        fill = if (localShare.isError) COLOR_ERR_BG else COLOR_CARD,
+                        stroke = if (localShare.isError) COLOR_DANGER else COLOR_STROKE,
+                        radiusDp = 12,
+                    )
+                    localShareNoticeBanner.visibility = VISIBLE
+                } else {
+                    localShareNoticeBanner.visibility = GONE
+                }
+            }
+        }
+    }
+
+    private fun openScreenShareConfirmDialog() {
+        dismissScreenShareConfirmDialog()
+        val dialog = Dialog(act)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val audioSupport = ScreenSharePolicy.deviceAudioShareSupport(Build.VERSION.SDK_INT)
+        var optInDeviceAudio = false
+
+        val cancelBtn = dockButton { dialog.dismiss() }.also {
+            styleDockButton(it, act.getString(R.string.common_cancel), COLOR_SURFACE, COLOR_TEXT, COLOR_STROKE, true)
+        }
+        val startBtn = dockButton {
+            val includeAudio = audioSupport == DeviceAudioShareSupport.SUPPORTED_OPT_IN && optInDeviceAudio
+            dialog.dismiss()
+            onRequestStartScreenShare(includeAudio)
+        }.also {
+            styleDockButton(it, act.getString(R.string.screen_share_confirm_start), COLOR_ACCENT, Color.WHITE, null, true)
+        }
+        val audioBox = LinearLayout(act).apply {
+            orientation = VERTICAL
+            background = rect(COLOR_SURFACE, COLOR_STROKE, 12)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            if (audioSupport == DeviceAudioShareSupport.SUPPORTED_OPT_IN) {
+                val audioSwitch = SwitchCompat(act).apply {
+                    isChecked = false
+                    contentDescription = act.getString(R.string.screen_share_audio_opt_in_label)
+                    setOnCheckedChangeListener { _, checked -> optInDeviceAudio = checked }
+                }
+                val toggleRow = LinearLayout(act).apply {
+                    orientation = HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(
+                        label(13f, COLOR_TEXT, bold = true).apply {
+                            text = act.getString(R.string.screen_share_audio_opt_in_label)
+                        },
+                        LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(8) },
+                    )
+                    addView(audioSwitch, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+                    setOnClickListener { audioSwitch.toggle() }
+                }
+                addView(toggleRow, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                addView(label(11.5f, COLOR_MUTED).apply {
+                    text = act.getString(R.string.screen_share_audio_opt_in_desc)
+                    setPadding(0, dp(6), 0, 0)
+                })
+            } else {
+                addView(label(11.5f, COLOR_WARN, bold = true).apply {
+                    text = act.getString(R.string.screen_share_audio_limit_title)
+                })
+                addView(label(12f, COLOR_MUTED).apply {
+                    text = act.getString(R.string.screen_share_audio_limit_old_android)
+                    setPadding(0, dp(4), 0, 0)
+                })
+            }
+        }
+        val card = LinearLayout(act).apply {
+            orientation = VERTICAL
+            background = rect(COLOR_CARD, COLOR_STROKE, 20)
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            addView(label(16f, COLOR_TEXT, bold = true).apply {
+                text = act.getString(R.string.screen_share_confirm_title)
+            })
+            addView(label(12.5f, COLOR_MUTED).apply {
+                text = act.getString(R.string.screen_share_confirm_body)
+                setPadding(0, dp(8), 0, dp(12))
+            })
+            addView(audioBox, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(16) })
+            val actionsRow = LinearLayout(act).apply {
+                orientation = HORIZONTAL
+                addView(cancelBtn, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+                addView(startBtn, LayoutParams(0, WRAP_CONTENT, 1f))
+            }
+            addView(actionsRow, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        val wrapper = FrameLayout(act).apply {
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            addView(card, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER))
+        }
+        dialog.setContentView(wrapper)
+        dialog.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(MATCH_PARENT, WRAP_CONTENT)
+            setGravity(Gravity.CENTER)
+            setDimAmount(0.65f)
+        }
+        dialog.setOnDismissListener {
+            if (screenShareConfirmDialog === dialog) screenShareConfirmDialog = null
+        }
+        screenShareConfirmDialog = dialog
+        dialog.show()
+    }
+
+    private fun dismissScreenShareConfirmDialog() {
+        val current = screenShareConfirmDialog ?: return
+        screenShareConfirmDialog = null
+        runCatching {
+            if (current.isShowing) current.dismiss()
+        }
     }
 
     private fun syncScreenShareTiles(sessionId: Long, screenShares: List<VoiceScreenShareTile>) {
@@ -407,7 +760,7 @@ internal class ActiveVoicePane(
         }
 
         screenShareHeader.text = act.getString(R.string.active_voice_screen_share_header, screenShares.size)
-        screenShareHeader.visibility = VISIBLE
+        screenShareHeader.visibility = if (inPipMode) GONE else VISIBLE
         screenShareContainer.visibility = VISIBLE
 
         screenShares.forEachIndexed { index, tile ->
@@ -479,14 +832,18 @@ internal class ActiveVoicePane(
             gravity = Gravity.CENTER
             setPadding(dp(10), dp(6), dp(10), dp(6))
             setOnClickListener {
-                val nextMuted = !currentMutedLocally
-                currentMutedLocally = nextMuted
+                val toggled = RemoteAudioMix(currentVolumePercent, currentMutedLocally).toggleMute()
+                currentVolumePercent = toggled.volumePercent
+                currentMutedLocally = toggled.muted
+                if (audioSeekBar.progress != currentVolumePercent) {
+                    audioSeekBar.progress = currentVolumePercent
+                }
                 renderAudioControlsState()
                 onRemoteAudioMixChanged(
                     currentVolumeKey,
                     RemoteAudioTrackType.SCREEN_SHARE_AUDIO,
                     currentVolumePercent,
-                    nextMuted,
+                    currentMutedLocally,
                 )
             }
         }
@@ -586,7 +943,7 @@ internal class ActiveVoicePane(
                 audioSection.visibility = GONE
                 audioUnavailableView.visibility = GONE
                 val lp = videoBox.layoutParams as LayoutParams
-                lp.height = act.resources.displayMetrics.heightPixels.coerceAtLeast(dp(120))
+                lp.height = pipViewportHeight()
                 lp.bottomMargin = 0
                 videoBox.layoutParams = lp
             } else {
@@ -606,12 +963,14 @@ internal class ActiveVoicePane(
             val shareTitle = act.getString(R.string.active_voice_user_share_title, tile.ownerName)
             titleView.text = shareTitle
             root.contentDescription = shareTitle
-            root.background = rect(
-                fill = COLOR_CARD,
-                stroke = if (tile.videoState == ScreenShareVideoState.LIVE) COLOR_ACCENT else COLOR_STROKE,
-                radiusDp = 18,
-                strokeDp = if (tile.videoState == ScreenShareVideoState.LIVE) 2 else 1,
-            )
+            if (!inPipMode) {
+                root.background = rect(
+                    fill = COLOR_CARD,
+                    stroke = if (tile.videoState == ScreenShareVideoState.LIVE) COLOR_ACCENT else COLOR_STROKE,
+                    radiusDp = 18,
+                    strokeDp = if (tile.videoState == ScreenShareVideoState.LIVE) 2 else 1,
+                )
+            }
             when (tile.videoState) {
                 ScreenShareVideoState.LIVE -> {
                     badgeView.text = "LIVE"
@@ -762,10 +1121,14 @@ internal class ActiveVoicePane(
             })
         }
         private val muteBtn = dockButton {
-            val nextMuted = !currentMuted
-            currentMuted = nextMuted
+            val toggled = RemoteAudioMix(currentPercent, currentMuted).toggleMute()
+            currentPercent = toggled.volumePercent
+            currentMuted = toggled.muted
+            if (seekBar.progress != currentPercent) {
+                seekBar.progress = currentPercent
+            }
             renderControls()
-            onRemoteAudioMixChanged(volumeKey, RemoteAudioTrackType.MICROPHONE, currentPercent, nextMuted)
+            onRemoteAudioMixChanged(volumeKey, RemoteAudioTrackType.MICROPHONE, currentPercent, currentMuted)
         }
         private val resetBtn = dockButton {
             currentPercent = RemoteAudioMix.DEFAULT_VOLUME_PERCENT

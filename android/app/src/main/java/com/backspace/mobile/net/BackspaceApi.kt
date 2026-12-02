@@ -115,9 +115,16 @@ object BackspaceApi {
         }
     }
 
-    suspend fun getLiveKitToken(token: String, channelId: String): LiveKitTokenResponse = withContext(Dispatchers.IO) {
+    suspend fun getLiveKitToken(
+        token: String,
+        channelId: String,
+        purpose: String? = null,
+    ): LiveKitTokenResponse = withContext(Dispatchers.IO) {
         val payload = JSONObject()
             .put("channelId", channelId)
+            .apply {
+                if (!purpose.isNullOrBlank()) put("purpose", purpose)
+            }
             .toString()
         val req = Request.Builder()
             .url("$baseUrl/api/livekit/token")

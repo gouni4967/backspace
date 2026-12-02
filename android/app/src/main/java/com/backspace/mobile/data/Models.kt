@@ -18,7 +18,13 @@ data class ChannelItem(
 ) {
     val isText get() = type.equals("text", true)
     fun can(bit: Int) = myPermissions?.trim()?.toBigIntegerOrNull()?.let { it.signum() >= 0 && (it.testBit(0) || it.testBit(bit)) } == true
-    companion object { const val SEND = 10; const val HISTORY = 13; const val CONNECT = 20 }
+    companion object {
+        const val SEND = 10
+        const val HISTORY = 13
+        const val CONNECT = 20
+        const val SPEAK = 21
+        const val STREAM = 25
+    }
 }
 data class SpaceMemberItem(val userId: String, val name: String)
 data class SpaceDetail(

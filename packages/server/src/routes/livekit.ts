@@ -4,7 +4,11 @@ import { authenticate } from '../utils/auth.js';
 import { sendError } from '../utils/httpErrors.js';
 import { config } from '../config.js';
 import { getChannelSpaceId, hasPermission, computePermissions, isDmMember, PermissionBits } from '../utils/permissions.js';
-import type { LiveKitTokenRequest, LiveKitTokenResponse } from '@backspace/shared';
+import type { LiveKitTokenPurpose, LiveKitTokenRequest, LiveKitTokenResponse } from '@backspace/shared';
+import {
+  buildScreenShareAudioPublisherMetadata,
+  screenShareAudioPublisherIdentity,
+} from '@backspace/shared/src/livekit.js';
 import { getDb, schema } from '../db/index.js';
 import { eq } from 'drizzle-orm';
 
@@ -48,7 +52,16 @@ export async function livekitRoutes(app: FastifyInstance): Promise<void> {
       return sendError(reply, 503, 'voice_disabled');
     }
 
-    const { channelId, dmChannelId } = request.body as { channelId?: string; dmChannelId?: string };
+    const { channelId, dmChannelId, purpose } = (request.body ?? {}) as {
+      channelId?: string;
+      dmChannelId?: string;
+      purpose?: LiveKitTokenPurpose | string;
+    };
+
+    if (purpose !== undefined && purpose !== 'voice' && purpose !== 'screen_share_audio') {
+      return sendError(reply, 400, 'validation_failed');
+    }
+    const resolvedPurpose: LiveKitTokenPurpose = purpose ?? 'voice';
 
     // Determine room name based on channel type
     let roomName: string;
@@ -90,10 +103,38 @@ export async function livekitRoutes(app: FastifyInstance): Promise<void> {
       return sendError(reply, 400, 'validation_failed');
     }
 
-    const identity = `${request.userId}:${request.username}`;
+    const ownerIdentity = `${request.userId}:${request.username}`;
+
+    if (resolvedPurpose === 'screen_share_audio') {
+      if (!canStream) {
+        return sendError(reply, 403, 'missing_permission', { permission: 'STREAM' });
+      }
+
+      const token = new AccessToken(config.livekit.apiKey, config.livekit.apiSecret, {
+        identity: screenShareAudioPublisherIdentity(ownerIdentity),
+        metadata: buildScreenShareAudioPublisherMetadata(ownerIdentity, request.userId),
+        ttl: '1h',
+      });
+
+      token.addGrant({
+        room: roomName,
+        roomJoin: true,
+        canPublish: true,
+        canPublishSources: [TrackSource.SCREEN_SHARE_AUDIO],
+        canSubscribe: false,
+        canPublishData: false,
+      });
+
+      const jwt = await token.toJwt();
+      const response: LiveKitTokenResponse = {
+        token: jwt,
+        url: config.livekit.url ?? '',
+      };
+      return reply.code(200).send(response);
+    }
 
     const token = new AccessToken(config.livekit.apiKey, config.livekit.apiSecret, {
-      identity,
+      identity: ownerIdentity,
       ttl: '1h',
     });
 

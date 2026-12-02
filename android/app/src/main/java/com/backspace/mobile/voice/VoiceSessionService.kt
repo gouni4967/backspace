@@ -1,5 +1,6 @@
 package com.backspace.mobile.voice
 
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,14 +8,17 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ServiceInfo
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioFormat
+import android.media.projection.MediaProjection
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import android.util.DisplayMetrics
+import android.view.OrientationEventListener
+import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -36,14 +40,21 @@ import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.renderer.TextureViewRenderer
 import io.livekit.android.room.Room
+import io.livekit.android.room.participant.VideoTrackPublishOptions
 import io.livekit.android.room.track.CameraPosition
 import io.livekit.android.room.track.LocalAudioTrack
 import io.livekit.android.room.track.LocalAudioTrackOptions
+import io.livekit.android.room.track.LocalVideoTrack
 import io.livekit.android.room.track.LocalVideoTrackOptions
 import io.livekit.android.room.track.RemoteAudioTrack
 import io.livekit.android.room.track.RemoteTrackPublication
 import io.livekit.android.room.track.RemoteVideoTrack
 import io.livekit.android.room.track.Track
+import io.livekit.android.room.track.VideoCaptureParameter
+import io.livekit.android.room.track.VideoEncoding
+import livekit.org.webrtc.RendererCommon
+import livekit.org.webrtc.RtpParameters
+import livekit.org.webrtc.ScreenCapturerAndroid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -81,6 +92,7 @@ class VoiceSessionService : Service() {
     private class WsAuthRejectedException(message: String) : IllegalStateException(message)
 
     private var sessionJob: Job? = null
+    private var screenShareJob: Job? = null
     private var pingJob: Job? = null
     private var wsReconnectJob: Job? = null
     private var roomEventsJob: Job? = null
@@ -96,6 +108,24 @@ class VoiceSessionService : Service() {
     private var wsReadyForSession: Boolean = false
     private var wsReconnectAttempt: Int = 0
     private var muted: Boolean = false
+    private var channelAllowsStream: Boolean = true
+    private var mediaProjectionForegroundActive: Boolean = false
+
+    private var localScreenShareTrack: LocalVideoTrack? = null
+    private var localScreenCapturer: ScreenCapturerAndroid? = null
+    private var localScreenShareTrackSid: String? = null
+    private var localScreenSharePhase: LocalScreenSharePhase = LocalScreenSharePhase.IDLE
+    private var localScreenShareStatusMessage: String? = null
+    private var localScreenShareIsError: Boolean = false
+    private var localScreenShareGeneration: Long = 0L
+    private var localScreenShareAudioPublisher: ScreenShareAudioPublisher? = null
+    private var localScreenShareAudioJob: Job? = null
+    private var localScreenShareAudioPhase: LocalScreenShareAudioPhase = LocalScreenShareAudioPhase.OFF
+    private var localScreenShareAudioTrackSid: String? = null
+    private var localScreenShareAudioStatusMessage: String? = null
+    private var localScreenShareAudioGeneration: Long = 0L
+    private var screenOrientationListener: OrientationEventListener? = null
+    private var lastCaptureDims: Pair<Int, Int>? = null
 
     private val remoteScreenVideoTracks = LinkedHashMap<String, RemoteVideoTrack>()
     private val remoteAudioTracksByKey = LinkedHashMap<Pair<String, RemoteAudioTrackType>, MutableMap<String, RemoteAudioTrack>>()
@@ -202,16 +232,55 @@ class VoiceSessionService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
+                val canStream = intent.getBooleanExtra(EXTRA_CAN_STREAM, true)
                 startMicForeground(channelName, loc().getString(R.string.voice_service_connecting))
                 sessionJob?.cancel()
                 sessionJob = serviceScope.launch {
-                    joinChannel(token, channelId, channelName, intent.getBooleanExtra(EXTRA_START_MUTED, false))
+                    joinChannel(
+                        token = token,
+                        channelId = channelId,
+                        channelName = channelName,
+                        startMuted = intent.getBooleanExtra(EXTRA_START_MUTED, false),
+                        canStream = canStream,
+                    )
                 }
             }
 
             ACTION_TOGGLE_MUTE -> {
                 serviceScope.launch {
                     toggleMute()
+                }
+            }
+
+            ACTION_START_SCREEN_SHARE -> {
+                val resultCode = intent.getIntExtra(EXTRA_MEDIA_PROJECTION_RESULT_CODE, Activity.RESULT_CANCELED)
+                val requestedSessionId = intent.getLongExtra(EXTRA_SESSION_ID, 0L)
+                val includeDeviceAudio = intent.getBooleanExtra(EXTRA_INCLUDE_DEVICE_AUDIO, false)
+                val data = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(EXTRA_MEDIA_PROJECTION_DATA, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(EXTRA_MEDIA_PROJECTION_DATA)
+                }
+                if (resultCode == Activity.RESULT_OK && data != null) {
+                    startLocalScreenShare(resultCode, data, requestedSessionId, includeDeviceAudio)
+                }
+            }
+
+            ACTION_SET_SCREEN_SHARE_AUDIO -> {
+                val enabled = intent.getBooleanExtra(EXTRA_INCLUDE_DEVICE_AUDIO, false)
+                serviceScope.launch {
+                    setLocalScreenShareDeviceAudioInternal(enabled)
+                }
+            }
+
+            ACTION_STOP_SCREEN_SHARE -> {
+                serviceScope.launch {
+                    stopLocalScreenShareInternal(
+                        reasonMessage = null,
+                        isError = false,
+                        cancelStartJob = true,
+                    )
                 }
             }
 
@@ -238,7 +307,13 @@ class VoiceSessionService : Service() {
         super.onDestroy()
     }
 
-    private suspend fun joinChannel(token: String, channelId: String, channelName: String, startMuted: Boolean) {
+    private suspend fun joinChannel(
+        token: String,
+        channelId: String,
+        channelName: String,
+        startMuted: Boolean,
+        canStream: Boolean,
+    ) {
         teardownSession(sendLeave = true)
         val sessionId = ++sessionCounter
         activeSessionId = sessionId
@@ -248,6 +323,7 @@ class VoiceSessionService : Service() {
         wsReadyForSession = false
         wsReconnectAttempt = 0
         muted = startMuted
+        channelAllowsStream = canStream
 
         VoiceStateStore.update {
             VoiceUiState(
@@ -257,6 +333,7 @@ class VoiceSessionService : Service() {
                 channelName = channelName,
                 muted = startMuted,
                 wsReady = false,
+                localScreenShare = LocalScreenShareState(canShare = canStream),
                 message = loc().getString(R.string.active_voice_connecting_msg),
             )
         }
@@ -317,7 +394,8 @@ class VoiceSessionService : Service() {
                 )
             }
             AppSoundPlayer.play(applicationContext, AppSoundPlayer.SoundEffect.JOIN, forceVoiceUsage = true)
-            updateNotification(channelName, loc().getString(if (startMuted) R.string.voice_service_connected_muted else R.string.voice_service_connected_mic_on))
+            sendVoiceStatus()
+            updateNotification(channelName, currentNotificationStatusText())
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -439,6 +517,7 @@ class VoiceSessionService : Service() {
         }
         wsReadyForSession = true
         wsReconnectAttempt = 0
+        sendVoiceStatus()
         VoiceStateStore.update { current ->
             if (current.sessionId != sessionId) current
             else current.copy(
@@ -536,6 +615,8 @@ class VoiceSessionService : Service() {
                 .toString()
             if (!runCatching { ws.send(joinMsg) }.getOrDefault(false)) {
                 handleVoiceWebSocketLost(ws, sessionId, wsReconnectingMessage())
+            } else {
+                sendVoiceStatus()
             }
         } else {
             scheduleWebSocketReconnect(sessionId, immediate = true)
@@ -569,7 +650,7 @@ class VoiceSessionService : Service() {
                         message = if (wsReadyForSession) null else wsReconnectingMessage(),
                     )
                 }
-                updateNotification(activeChannelName.orEmpty(), loc().getString(if (muted) R.string.voice_service_connected_muted else R.string.voice_service_connected_mic_on))
+                updateNotification(activeChannelName.orEmpty(), currentNotificationStatusText())
             }
 
             is RoomEvent.Reconnecting -> {
@@ -580,6 +661,15 @@ class VoiceSessionService : Service() {
 
             is RoomEvent.Reconnected -> {
                 appliedGainsByTrackSid.clear()
+                if (localScreenSharePhase == LocalScreenSharePhase.ACTIVE &&
+                    lkRoom.localParticipant.getTrackPublication(Track.Source.SCREEN_SHARE)?.track == null
+                ) {
+                    stopLocalScreenShareInternal(
+                        reasonMessage = loc().getString(R.string.voice_service_screen_share_stopped_reconnect),
+                        isError = false,
+                        cancelStartJob = true,
+                    )
+                }
                 refreshRoomState(lkRoom)
                 ensureVoiceWebSocketSynced(activeSessionId)
                 VoiceStateStore.update {
@@ -588,11 +678,17 @@ class VoiceSessionService : Service() {
                         message = if (wsReadyForSession) null else wsReconnectingMessage(),
                     )
                 }
-                updateNotification(activeChannelName.orEmpty(), loc().getString(if (muted) R.string.voice_service_connected_muted else R.string.voice_service_connected_mic_on))
+                updateNotification(activeChannelName.orEmpty(), currentNotificationStatusText())
             }
 
             is RoomEvent.TrackSubscribed -> {
+                if (isOwnScreenShareAudioCompanion(lkRoom, event.participant)) {
+                    (event.track as? RemoteAudioTrack)?.let { runCatching { it.setVolume(0.0) } }
+                    (event.publication as? RemoteTrackPublication)?.let { runCatching { it.setSubscribed(false) } }
+                    return
+                }
                 failedTrackReasons.remove(event.publication.sid)
+                appliedGainsByTrackSid.remove(event.publication.sid)
                 refreshRoomState(lkRoom)
             }
 
@@ -606,7 +702,44 @@ class VoiceSessionService : Service() {
                 failedTrackReasons.remove(event.publication.sid)
                 detachRenderersForTrack(event.publication.sid, event.publication.track as? RemoteVideoTrack)
                 appliedGainsByTrackSid.remove(event.publication.sid)
-                refreshRoomState(lkRoom)
+                if (event.participant === lkRoom.localParticipant &&
+                    event.publication.source == Track.Source.SCREEN_SHARE &&
+                    localScreenSharePhase == LocalScreenSharePhase.ACTIVE
+                ) {
+                    stopLocalScreenShareInternal(
+                        reasonMessage = loc().getString(R.string.voice_service_screen_share_stopped_by_system),
+                        isError = false,
+                        cancelStartJob = false,
+                    )
+                } else {
+                    refreshRoomState(lkRoom)
+                }
+            }
+
+            is RoomEvent.ParticipantPermissionsChanged -> {
+                if (event.participant === lkRoom.localParticipant &&
+                    !isLocalScreenShareAllowed(lkRoom) &&
+                    (localScreenSharePhase != LocalScreenSharePhase.IDLE || localScreenShareTrack != null)
+                ) {
+                    stopLocalScreenShareInternal(
+                        reasonMessage = loc().getString(R.string.voice_service_screen_share_revoked),
+                        isError = true,
+                        cancelStartJob = true,
+                    )
+                } else if (event.participant === lkRoom.localParticipant &&
+                    !isLocalScreenShareAudioAllowed(lkRoom) &&
+                    (localScreenShareAudioPhase == LocalScreenShareAudioPhase.ACTIVE ||
+                        localScreenShareAudioPhase == LocalScreenShareAudioPhase.STARTING ||
+                        localScreenShareAudioPublisher != null)
+                ) {
+                    stopLocalScreenShareAudioInternal(
+                        nextPhase = LocalScreenShareAudioPhase.UNAVAILABLE,
+                        statusMessage = loc().getString(R.string.voice_service_screen_share_audio_revoked),
+                        refreshRoom = true,
+                    )
+                } else {
+                    refreshRoomState(lkRoom)
+                }
             }
 
             is RoomEvent.TrackSubscriptionFailed -> {
@@ -620,19 +753,30 @@ class VoiceSessionService : Service() {
                     appliedGainsByTrackSid.remove(pub.sid)
                     detachRenderersForTrack(pub.sid, pub.track as? RemoteVideoTrack)
                 }
-                AppSoundPlayer.play(applicationContext, AppSoundPlayer.SoundEffect.PARTICIPANT_LEAVE, forceVoiceUsage = true)
+                if (!ScreenSharePolicy.isScreenShareAudioCompanionIdentity(event.participant.identity?.value)) {
+                    AppSoundPlayer.play(applicationContext, AppSoundPlayer.SoundEffect.PARTICIPANT_LEAVE, forceVoiceUsage = true)
+                }
                 refreshRoomState(lkRoom)
             }
 
             is RoomEvent.ParticipantConnected -> {
-                AppSoundPlayer.play(applicationContext, AppSoundPlayer.SoundEffect.PARTICIPANT_JOIN, forceVoiceUsage = true)
+                if (!ScreenSharePolicy.isScreenShareAudioCompanionIdentity(event.participant.identity?.value)) {
+                    AppSoundPlayer.play(applicationContext, AppSoundPlayer.SoundEffect.PARTICIPANT_JOIN, forceVoiceUsage = true)
+                }
+                refreshRoomState(lkRoom)
+            }
+
+            is RoomEvent.TrackPublished -> {
+                if (isOwnScreenShareAudioCompanion(lkRoom, event.participant)) {
+                    (event.publication as? RemoteTrackPublication)?.let { runCatching { it.setSubscribed(false) } }
+                    return
+                }
                 refreshRoomState(lkRoom)
             }
 
             is RoomEvent.ActiveSpeakersChanged,
             is RoomEvent.TrackMuted,
             is RoomEvent.TrackUnmuted,
-            is RoomEvent.TrackPublished,
             is RoomEvent.TrackStreamStateChanged,
             is RoomEvent.TrackSubscriptionPermissionChanged,
             is RoomEvent.ParticipantNameChanged -> {
@@ -676,16 +820,44 @@ class VoiceSessionService : Service() {
                     hasMicTrack = false,
                 )
             )
+            val companionAudioPubsByOwner = LinkedHashMap<String, MutableList<io.livekit.android.room.track.TrackPublication>>()
+            val primaryRemotes = ArrayList<io.livekit.android.room.participant.RemoteParticipant>()
             lkRoom.remoteParticipants.values.forEach { remote ->
+                val rawId = remote.identity?.value.orEmpty()
+                val companionOwner = ScreenSharePolicy.screenShareAudioOwnerIdentity(rawId, remote.metadata)
+                if (companionOwner != null) {
+                    if (localRawId.isNotBlank() && companionOwner == localRawId) {
+                        // Never subscribe to or play back our own dedicated screen-share-audio publisher.
+                        remote.trackPublications.values.forEach { pub ->
+                            (pub.track as? RemoteAudioTrack)?.let { runCatching { it.setVolume(0.0) } }
+                            (pub as? RemoteTrackPublication)?.let {
+                                if (it.subscribed) runCatching { it.setSubscribed(false) }
+                            }
+                        }
+                    } else {
+                        val audioPubs = remote.trackPublications.values
+                            .filter { it.kind == Track.Kind.AUDIO && it.source == Track.Source.SCREEN_SHARE_AUDIO }
+                            .sortedBy { it.sid }
+                        if (audioPubs.isNotEmpty()) {
+                            companionAudioPubsByOwner.getOrPut(companionOwner) { mutableListOf() }.addAll(audioPubs)
+                        }
+                    }
+                } else {
+                    primaryRemotes.add(remote)
+                }
+            }
+            primaryRemotes.forEach { remote ->
                 val rawId = remote.identity?.value.orEmpty()
                 val (uid, label) = parseIdentity(rawId, remote.name, l.getString(R.string.voice_service_participant_fallback))
                 val volumeKey = VoiceVolumeStore.volumeKeyFor(uid, rawId, remote.sid.value)
                 val pubs = remote.trackPublications.values
 
                 val micPubs = pubs.filter { it.kind == Track.Kind.AUDIO && it.source == Track.Source.MICROPHONE }
-                val shareAudioPubs = pubs
+                val directShareAudioPubs = pubs
                     .filter { it.kind == Track.Kind.AUDIO && it.source == Track.Source.SCREEN_SHARE_AUDIO }
                     .sortedBy { it.sid }
+                val companionShareAudioPubs = companionAudioPubsByOwner[rawId].orEmpty()
+                val shareAudioPubs = (directShareAudioPubs + companionShareAudioPubs).distinctBy { it.sid }
                 val unknownAudioPubs = pubs.filter {
                     it.kind == Track.Kind.AUDIO &&
                         it.source != Track.Source.MICROPHONE &&
@@ -825,12 +997,14 @@ class VoiceSessionService : Service() {
         applyStoredAudioVolumes()
 
         val names = tiles.map { if (it.isLocal) l.getString(R.string.common_me_suffix, it.name) else it.name }
+        val localShareState = currentLocalScreenShareState(lkRoom)
         VoiceStateStore.update {
             it.copy(
                 sessionId = activeSessionId,
                 participants = names,
                 participantTiles = tiles,
                 screenShareTiles = shareTiles,
+                localScreenShare = localShareState,
             )
         }
     }
@@ -918,6 +1092,7 @@ class VoiceSessionService : Service() {
                 attachedRenderers.remove(renderer)
                 return false
             }
+            runCatching { renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT) }
             isInitialized = true
         }
         if (runCatching { track.addRenderer(renderer) }.isFailure) {
@@ -1037,12 +1212,583 @@ class VoiceSessionService : Service() {
             attachMicBufferCallback(currentRoom)
             VoiceStateStore.update { it.copy(muted = nextMuted) }
             refreshRoomState(currentRoom)
+            sendVoiceStatus()
             AppSoundPlayer.play(
                 applicationContext,
                 if (nextMuted) AppSoundPlayer.SoundEffect.MUTE else AppSoundPlayer.SoundEffect.UNMUTE,
                 forceVoiceUsage = true,
             )
-            updateNotification(activeChannelName.orEmpty(), loc().getString(if (nextMuted) R.string.voice_service_connected_muted else R.string.voice_service_connected_mic_on))
+            updateNotification(activeChannelName.orEmpty(), currentNotificationStatusText())
+        }
+    }
+
+    private fun isOwnScreenShareAudioCompanion(
+        lkRoom: Room,
+        participant: io.livekit.android.room.participant.Participant,
+    ): Boolean {
+        val localRawId = lkRoom.localParticipant.identity?.value?.trim().orEmpty()
+        if (localRawId.isEmpty()) return false
+        val owner = ScreenSharePolicy.screenShareAudioOwnerIdentity(
+            participant.identity?.value,
+            participant.metadata,
+        )
+        return owner == localRawId
+    }
+
+    private fun isLocalScreenShareAllowed(lkRoom: Room?): Boolean {
+        val perms = lkRoom?.localParticipant?.permissions
+        return ScreenSharePolicy.canPublishScreenShare(
+            canPublish = perms?.canPublish,
+            canPublishSources = perms?.canPublishSources,
+            channelAllowsStream = channelAllowsStream,
+        )
+    }
+
+    private fun isLocalScreenShareAudioAllowed(lkRoom: Room?): Boolean {
+        val perms = lkRoom?.localParticipant?.permissions
+        return ScreenSharePolicy.canPublishScreenShareAudio(
+            canPublish = perms?.canPublish,
+            canPublishSources = perms?.canPublishSources,
+            channelAllowsStream = channelAllowsStream,
+        )
+    }
+
+    private fun currentLocalScreenShareState(lkRoom: Room?): LocalScreenShareState = LocalScreenShareState(
+        phase = localScreenSharePhase,
+        trackSid = localScreenShareTrackSid,
+        canShare = isLocalScreenShareAllowed(lkRoom),
+        statusMessage = localScreenShareStatusMessage,
+        isError = localScreenShareIsError,
+        audioPhase = localScreenShareAudioPhase,
+        audioTrackSid = localScreenShareAudioTrackSid,
+        audioStatusMessage = localScreenShareAudioStatusMessage,
+    )
+
+    private fun publishLocalScreenShareState(lkRoom: Room? = room) {
+        val next = currentLocalScreenShareState(lkRoom)
+        VoiceStateStore.update { it.copy(localScreenShare = next) }
+    }
+
+    private fun sendVoiceStatus() {
+        val ws = webSocket ?: return
+        if (!wsReadyForSession) return
+        val payload = JSONObject()
+            .put("type", "voice_status")
+            .put("isMuted", muted)
+            .put("isDeafened", false)
+            .put("isCameraOn", false)
+            .put("isScreenSharing", localScreenSharePhase == LocalScreenSharePhase.ACTIVE)
+            .toString()
+        runCatching { ws.send(payload) }
+    }
+
+    private fun readCurrentCaptureDimensions(): Pair<Int, Int> {
+        val wm = getSystemService(WindowManager::class.java)
+        val raw = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
+                val bounds = wm.maximumWindowMetrics.bounds
+                bounds.width() to bounds.height()
+            } else if (wm != null) {
+                val metrics = DisplayMetrics()
+                @Suppress("DEPRECATION")
+                wm.defaultDisplay.getRealMetrics(metrics)
+                metrics.widthPixels to metrics.heightPixels
+            } else {
+                resources.displayMetrics.widthPixels to resources.displayMetrics.heightPixels
+            }
+        }.getOrElse {
+            resources.displayMetrics.widthPixels to resources.displayMetrics.heightPixels
+        }
+        return ScreenSharePolicy.computeCaptureDimensions(raw.first, raw.second)
+    }
+
+    private fun startScreenOrientationObserver(gen: Long) {
+        stopScreenOrientationObserver()
+        val listener = object : OrientationEventListener(applicationContext) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == ORIENTATION_UNKNOWN) return
+                if (localScreenShareGeneration != gen || localScreenSharePhase != LocalScreenSharePhase.ACTIVE) return
+                val capturer = localScreenCapturer ?: return
+                val nextDims = readCurrentCaptureDimensions()
+                if (nextDims == lastCaptureDims) return
+                lastCaptureDims = nextDims
+                runCatching {
+                    capturer.changeCaptureFormat(nextDims.first, nextDims.second, ScreenSharePolicy.DEFAULT_FPS)
+                }
+            }
+        }
+        if (listener.canDetectOrientation()) {
+            listener.enable()
+            screenOrientationListener = listener
+        }
+    }
+
+    private fun stopScreenOrientationObserver() {
+        screenOrientationListener?.disable()
+        screenOrientationListener = null
+    }
+
+    private fun startLocalScreenShare(
+        resultCode: Int,
+        permissionData: Intent,
+        requestedSessionId: Long,
+        includeDeviceAudio: Boolean = false,
+    ) {
+        val lkRoom = room ?: return
+        val sessionId = activeSessionId
+        if (sessionId == 0L || (requestedSessionId != 0L && requestedSessionId != sessionId)) return
+        if (resultCode != Activity.RESULT_OK) return
+
+        if (!isLocalScreenShareAllowed(lkRoom)) {
+            localScreenSharePhase = LocalScreenSharePhase.IDLE
+            localScreenShareStatusMessage = loc().getString(R.string.voice_service_screen_share_no_permission)
+            localScreenShareIsError = true
+            publishLocalScreenShareState(lkRoom)
+            return
+        }
+
+        screenShareJob?.cancel()
+        stopLocalScreenShareInternal(
+            reasonMessage = null,
+            isError = false,
+            demoteForeground = false,
+            syncServerStatus = false,
+            cancelStartJob = false,
+        )
+
+        val wantDeviceAudio = includeDeviceAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        val gen = ++localScreenShareGeneration
+        localScreenSharePhase = LocalScreenSharePhase.STARTING
+        localScreenShareStatusMessage = null
+        localScreenShareIsError = false
+        localScreenShareAudioPhase = if (wantDeviceAudio) {
+            LocalScreenShareAudioPhase.STARTING
+        } else {
+            LocalScreenShareAudioPhase.OFF
+        }
+        localScreenShareAudioTrackSid = null
+        localScreenShareAudioStatusMessage = null
+        publishLocalScreenShareState(lkRoom)
+
+        screenShareJob = serviceScope.launch {
+            var createdTrack: LocalVideoTrack? = null
+            var createdCapturer: ScreenCapturerAndroid? = null
+            try {
+                if (room !== lkRoom || activeSessionId != sessionId || localScreenShareGeneration != gen) {
+                    return@launch
+                }
+
+                // Android 10-15 (API 29-35): mediaProjection foreground service type MUST be
+                // active AFTER explicit MediaProjection consent and BEFORE getMediaProjection().
+                updateForegroundService(
+                    includeMediaProjection = true,
+                    statusText = loc().getString(R.string.voice_service_screen_share_starting),
+                )
+
+                val projectionCallback = object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        serviceScope.launch {
+                            if (localScreenShareGeneration == gen && activeSessionId == sessionId) {
+                                stopLocalScreenShareInternal(
+                                    reasonMessage = loc().getString(R.string.voice_service_screen_share_stopped_by_system),
+                                    isError = false,
+                                    cancelStartJob = true,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val capturer = ScreenCapturerAndroid(permissionData, projectionCallback)
+                createdCapturer = capturer
+                val (captureW, captureH) = readCurrentCaptureDimensions()
+                val captureParams = VideoCaptureParameter(
+                    width = captureW,
+                    height = captureH,
+                    maxFps = ScreenSharePolicy.DEFAULT_FPS,
+                )
+                val trackOptions = LocalVideoTrackOptions(
+                    isScreencast = true,
+                    captureParams = captureParams,
+                )
+                val track = lkRoom.localParticipant.createVideoTrack(
+                    name = "screen_share",
+                    capturer = capturer,
+                    options = trackOptions,
+                    videoProcessor = null,
+                )
+                createdTrack = track
+                localScreenCapturer = capturer
+                localScreenShareTrack = track
+                lastCaptureDims = captureW to captureH
+
+                track.startCapture()
+                lkRoom.localParticipant.publishVideoTrack(
+                    track = track,
+                    options = VideoTrackPublishOptions(
+                        name = "screen_share",
+                        videoEncoding = VideoEncoding(
+                            maxBitrate = ScreenSharePolicy.DEFAULT_MAX_BITRATE_BPS,
+                            maxFps = ScreenSharePolicy.DEFAULT_FPS,
+                        ),
+                        simulcast = false,
+                        source = Track.Source.SCREEN_SHARE,
+                        degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION,
+                    ),
+                )
+
+                if (room !== lkRoom || activeSessionId != sessionId || localScreenShareGeneration != gen) {
+                    runCatching { lkRoom.localParticipant.unpublishTrack(track, stopOnUnpublish = true) }
+                    runCatching { track.stop() }
+                    runCatching { track.dispose() }
+                    return@launch
+                }
+
+                val publication = lkRoom.localParticipant.getTrackPublication(Track.Source.SCREEN_SHARE)
+                    ?: throw IllegalStateException(loc().getString(R.string.voice_service_screen_share_publish_failed))
+
+                localScreenShareTrackSid = publication.sid
+                localScreenSharePhase = LocalScreenSharePhase.ACTIVE
+                localScreenShareStatusMessage = null
+                localScreenShareIsError = false
+                startScreenOrientationObserver(gen)
+                sendVoiceStatus()
+                updateNotification(activeChannelName.orEmpty(), currentNotificationStatusText())
+                refreshRoomState(lkRoom)
+
+                if (wantDeviceAudio) {
+                    startLocalScreenShareAudioInternal(
+                        lkRoom = lkRoom,
+                        sessionId = sessionId,
+                        shareGen = gen,
+                        capturer = capturer,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                if (localScreenShareGeneration == gen) {
+                    stopLocalScreenShareAudioInternal(
+                        nextPhase = LocalScreenShareAudioPhase.OFF,
+                        statusMessage = null,
+                        refreshRoom = false,
+                    )
+                    cleanupLocalScreenShareTrack(lkRoom, createdTrack, createdCapturer)
+                    demoteMediaProjectionForegroundIfNeeded()
+                }
+                throw ce
+            } catch (e: Exception) {
+                if (localScreenShareGeneration == gen) {
+                    stopLocalScreenShareAudioInternal(
+                        nextPhase = LocalScreenShareAudioPhase.OFF,
+                        statusMessage = null,
+                        refreshRoom = false,
+                    )
+                    cleanupLocalScreenShareTrack(lkRoom, createdTrack, createdCapturer)
+                    localScreenShareTrack = null
+                    localScreenCapturer = null
+                    localScreenShareTrackSid = null
+                    lastCaptureDims = null
+                    stopScreenOrientationObserver()
+                    localScreenSharePhase = LocalScreenSharePhase.IDLE
+                    localScreenShareIsError = true
+                    localScreenShareStatusMessage = formatScreenShareStartError(e)
+                    demoteMediaProjectionForegroundIfNeeded()
+                    sendVoiceStatus()
+                    if (room === lkRoom && activeSessionId == sessionId) {
+                        refreshRoomState(lkRoom)
+                    } else {
+                        publishLocalScreenShareState(room)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun setLocalScreenShareDeviceAudioInternal(enabled: Boolean) {
+        val lkRoom = room ?: return
+        val sessionId = activeSessionId
+        if (sessionId == 0L || localScreenSharePhase != LocalScreenSharePhase.ACTIVE) return
+        if (!enabled) {
+            stopLocalScreenShareAudioInternal(
+                nextPhase = LocalScreenShareAudioPhase.OFF,
+                statusMessage = null,
+                refreshRoom = true,
+            )
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            localScreenShareAudioPhase = LocalScreenShareAudioPhase.UNAVAILABLE
+            localScreenShareAudioStatusMessage = loc().getString(R.string.screen_share_audio_limit_old_android)
+            publishLocalScreenShareState(lkRoom)
+            return
+        }
+        if (localScreenShareAudioPhase == LocalScreenShareAudioPhase.ACTIVE ||
+            localScreenShareAudioPhase == LocalScreenShareAudioPhase.STARTING
+        ) {
+            return
+        }
+        val capturer = localScreenCapturer ?: return
+        startLocalScreenShareAudioInternal(
+            lkRoom = lkRoom,
+            sessionId = sessionId,
+            shareGen = localScreenShareGeneration,
+            capturer = capturer,
+        )
+    }
+
+    private fun startLocalScreenShareAudioInternal(
+        lkRoom: Room,
+        sessionId: Long,
+        shareGen: Long,
+        capturer: ScreenCapturerAndroid,
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val token = activeToken
+        val channelId = activeChannelId
+        if (token.isNullOrBlank() || channelId.isNullOrBlank()) {
+            stopLocalScreenShareAudioInternal(
+                nextPhase = LocalScreenShareAudioPhase.UNAVAILABLE,
+                statusMessage = loc().getString(R.string.voice_service_screen_share_audio_failed),
+                refreshRoom = true,
+            )
+            return
+        }
+        if (!isLocalScreenShareAudioAllowed(lkRoom)) {
+            stopLocalScreenShareAudioInternal(
+                nextPhase = LocalScreenShareAudioPhase.UNAVAILABLE,
+                statusMessage = loc().getString(R.string.voice_service_screen_share_audio_revoked),
+                refreshRoom = true,
+            )
+            return
+        }
+        val projection = capturer.getMediaProjection()
+        if (projection == null) {
+            stopLocalScreenShareAudioInternal(
+                nextPhase = LocalScreenShareAudioPhase.UNAVAILABLE,
+                statusMessage = loc().getString(R.string.voice_service_screen_share_audio_failed),
+                refreshRoom = true,
+            )
+            return
+        }
+
+        stopLocalScreenShareAudioInternal(
+            nextPhase = LocalScreenShareAudioPhase.STARTING,
+            statusMessage = null,
+            refreshRoom = true,
+        )
+        val audioGen = ++localScreenShareAudioGeneration
+        val publisher = ScreenShareAudioPublisher(applicationContext, serviceScope)
+        localScreenShareAudioPublisher = publisher
+
+        localScreenShareAudioJob = serviceScope.launch {
+            try {
+                val trackSid = publisher.start(
+                    authToken = token,
+                    channelId = channelId,
+                    primaryIdentity = lkRoom.localParticipant.identity?.value,
+                    mediaProjection = projection,
+                    onUnexpectedStop = { reason, isPermissionRevoked ->
+                        serviceScope.launch {
+                            if (localScreenShareAudioGeneration == audioGen &&
+                                localScreenShareGeneration == shareGen &&
+                                activeSessionId == sessionId
+                            ) {
+                                val msg = when {
+                                    isPermissionRevoked -> loc().getString(R.string.voice_service_screen_share_audio_revoked)
+                                    !reason.isNullOrBlank() -> loc().getString(
+                                        R.string.voice_service_screen_share_audio_failed_detail,
+                                        reason.take(48),
+                                    )
+                                    else -> loc().getString(R.string.voice_service_screen_share_audio_stopped)
+                                }
+                                stopLocalScreenShareAudioInternal(
+                                    nextPhase = LocalScreenShareAudioPhase.UNAVAILABLE,
+                                    statusMessage = msg,
+                                    refreshRoom = true,
+                                )
+                            }
+                        }
+                    },
+                )
+
+                if (room !== lkRoom ||
+                    activeSessionId != sessionId ||
+                    localScreenShareGeneration != shareGen ||
+                    localScreenShareAudioGeneration != audioGen
+                ) {
+                    publisher.stop()
+                    return@launch
+                }
+
+                localScreenShareAudioTrackSid = trackSid
+                localScreenShareAudioPhase = LocalScreenShareAudioPhase.ACTIVE
+                localScreenShareAudioStatusMessage = null
+                refreshRoomState(lkRoom)
+                updateNotification(activeChannelName.orEmpty(), currentNotificationStatusText())
+            } catch (ce: CancellationException) {
+                publisher.stop()
+                throw ce
+            } catch (e: Exception) {
+                publisher.stop()
+                if (localScreenShareAudioGeneration == audioGen &&
+                    localScreenShareGeneration == shareGen &&
+                    activeSessionId == sessionId
+                ) {
+                    if (localScreenShareAudioPublisher === publisher) {
+                        localScreenShareAudioPublisher = null
+                    }
+                    localScreenShareAudioTrackSid = null
+                    localScreenShareAudioPhase = LocalScreenShareAudioPhase.UNAVAILABLE
+                    localScreenShareAudioStatusMessage = formatScreenShareAudioError(e)
+                    if (room === lkRoom) {
+                        refreshRoomState(lkRoom)
+                        updateNotification(activeChannelName.orEmpty(), currentNotificationStatusText())
+                    } else {
+                        publishLocalScreenShareState(room)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopLocalScreenShareAudioInternal(
+        nextPhase: LocalScreenShareAudioPhase,
+        statusMessage: String?,
+        refreshRoom: Boolean,
+    ) {
+        localScreenShareAudioGeneration++
+        localScreenShareAudioJob?.cancel()
+        localScreenShareAudioJob = null
+        val publisher = localScreenShareAudioPublisher
+        localScreenShareAudioPublisher = null
+        runCatching { publisher?.stop() }
+
+        localScreenShareAudioPhase = nextPhase
+        localScreenShareAudioTrackSid = null
+        localScreenShareAudioStatusMessage = statusMessage
+
+        if (refreshRoom) {
+            val currentRoom = room
+            if (currentRoom != null && activeSessionId != 0L) {
+                refreshRoomState(currentRoom)
+                updateNotification(activeChannelName.orEmpty(), currentNotificationStatusText())
+            } else {
+                publishLocalScreenShareState(currentRoom)
+            }
+        }
+    }
+
+    private fun formatScreenShareAudioError(error: Exception): String {
+        val l = loc()
+        val msg = error.message?.trim().orEmpty()
+        return when {
+            error is ScreenShareAudioUnsupportedServerException ->
+                l.getString(R.string.voice_service_screen_share_audio_server_unsupported)
+            error is ScreenShareAudioPermissionException ||
+                error is SecurityException ||
+                msg.contains("permission", ignoreCase = true) ||
+                msg.contains("STREAM", ignoreCase = true) ->
+                l.getString(R.string.voice_service_screen_share_audio_revoked)
+            msg.isNotEmpty() ->
+                l.getString(R.string.voice_service_screen_share_audio_failed_detail, msg.take(64))
+            else ->
+                l.getString(R.string.voice_service_screen_share_audio_failed)
+        }
+    }
+
+    private fun cleanupLocalScreenShareTrack(
+        lkRoom: Room?,
+        track: LocalVideoTrack?,
+        capturer: ScreenCapturerAndroid?,
+    ) {
+        if (track != null) {
+            if (lkRoom != null) {
+                runCatching { lkRoom.localParticipant.unpublishTrack(track, stopOnUnpublish = true) }
+            }
+            runCatching { track.stop() }
+            runCatching { track.dispose() }
+        } else if (capturer != null) {
+            runCatching { capturer.stopCapture() }
+            runCatching { capturer.dispose() }
+        }
+    }
+
+    private fun demoteMediaProjectionForegroundIfNeeded() {
+        if (!mediaProjectionForegroundActive) return
+        mediaProjectionForegroundActive = false
+        if (room != null || activeSessionId != 0L) {
+            updateForegroundService(
+                includeMediaProjection = false,
+                statusText = currentNotificationStatusText(),
+            )
+        }
+    }
+
+    private fun formatScreenShareStartError(error: Exception): String {
+        val l = loc()
+        val msg = error.message?.trim().orEmpty()
+        return when {
+            error is SecurityException -> l.getString(R.string.voice_service_screen_share_consent_error)
+            msg.contains("permission", ignoreCase = true) ||
+                msg.contains("not allowed", ignoreCase = true) ||
+                msg.contains("insufficient", ignoreCase = true) ->
+                l.getString(R.string.voice_service_screen_share_no_permission)
+            msg.isNotEmpty() -> l.getString(R.string.voice_service_screen_share_failed_detail, msg.take(64))
+            else -> l.getString(R.string.voice_service_screen_share_failed)
+        }
+    }
+
+    private fun stopLocalScreenShareInternal(
+        reasonMessage: String? = null,
+        isError: Boolean = false,
+        demoteForeground: Boolean = true,
+        syncServerStatus: Boolean = true,
+        cancelStartJob: Boolean = true,
+    ) {
+        localScreenShareGeneration++
+        if (cancelStartJob) {
+            screenShareJob?.cancel()
+            screenShareJob = null
+        }
+        // Stop internal audio capture & dedicated audio publisher BEFORE stopping MediaProjection.
+        stopLocalScreenShareAudioInternal(
+            nextPhase = LocalScreenShareAudioPhase.OFF,
+            statusMessage = null,
+            refreshRoom = false,
+        )
+        stopScreenOrientationObserver()
+
+        val track = localScreenShareTrack
+        val capturer = localScreenCapturer
+        localScreenShareTrack = null
+        localScreenCapturer = null
+        localScreenShareTrackSid = null
+        lastCaptureDims = null
+
+        val currentRoom = room
+        val wasActiveOrStarting = localScreenSharePhase != LocalScreenSharePhase.IDLE || track != null || capturer != null
+        localScreenSharePhase = LocalScreenSharePhase.IDLE
+        localScreenShareStatusMessage = reasonMessage
+        localScreenShareIsError = isError
+
+        cleanupLocalScreenShareTrack(currentRoom, track, capturer)
+
+        if (demoteForeground) {
+            demoteMediaProjectionForegroundIfNeeded()
+        } else {
+            mediaProjectionForegroundActive = false
+        }
+
+        if (syncServerStatus && wasActiveOrStarting) {
+            sendVoiceStatus()
+        }
+
+        if (currentRoom != null && activeSessionId != 0L) {
+            refreshRoomState(currentRoom)
+            if (wasActiveOrStarting) {
+                updateNotification(activeChannelName.orEmpty(), currentNotificationStatusText())
+            }
+        } else if (wasActiveOrStarting || reasonMessage != null) {
+            publishLocalScreenShareState(currentRoom)
         }
     }
 
@@ -1157,6 +1903,13 @@ class VoiceSessionService : Service() {
     }
 
     private fun teardownSession(sendLeave: Boolean) {
+        stopLocalScreenShareInternal(
+            reasonMessage = null,
+            isError = false,
+            demoteForeground = false,
+            syncServerStatus = false,
+            cancelStartJob = true,
+        )
         wsReconnectJob?.cancel()
         wsReconnectJob = null
         pingJob?.cancel()
@@ -1205,6 +1958,8 @@ class VoiceSessionService : Service() {
         wsReadyForSession = false
         wsReconnectAttempt = 0
         muted = false
+        channelAllowsStream = true
+        mediaProjectionForegroundActive = false
     }
 
     private fun ensureNotificationChannel() {
@@ -1217,14 +1972,38 @@ class VoiceSessionService : Service() {
         manager.createNotificationChannel(channel)
     }
 
-    private fun startMicForeground(channelName: String, statusText: String) {
-        ensureNotificationChannel()
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        } else {
-            0
+    private fun currentNotificationStatusText(): String {
+        val l = loc()
+        return when {
+            localScreenSharePhase == LocalScreenSharePhase.ACTIVE &&
+                localScreenShareAudioPhase == LocalScreenShareAudioPhase.ACTIVE -> l.getString(
+                if (muted) R.string.voice_service_sharing_audio_muted else R.string.voice_service_sharing_audio_mic_on,
+            )
+            localScreenSharePhase == LocalScreenSharePhase.ACTIVE -> l.getString(
+                if (muted) R.string.voice_service_sharing_muted else R.string.voice_service_sharing_mic_on,
+            )
+            localScreenSharePhase == LocalScreenSharePhase.STARTING -> l.getString(R.string.voice_service_screen_share_starting)
+            else -> l.getString(if (muted) R.string.voice_service_connected_muted else R.string.voice_service_connected_mic_on)
         }
+    }
+
+    private fun startMicForeground(channelName: String, statusText: String) {
+        mediaProjectionForegroundActive = false
+        ensureNotificationChannel()
+        val type = ScreenSharePolicy.foregroundServiceTypeFor(Build.VERSION.SDK_INT, includeMediaProjection = false)
         ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(channelName, statusText), type)
+    }
+
+    private fun updateForegroundService(includeMediaProjection: Boolean, statusText: String) {
+        ensureNotificationChannel()
+        val type = ScreenSharePolicy.foregroundServiceTypeFor(Build.VERSION.SDK_INT, includeMediaProjection)
+        ServiceCompat.startForeground(
+            this,
+            NOTIFICATION_ID,
+            buildNotification(activeChannelName.orEmpty(), statusText),
+            type,
+        )
+        mediaProjectionForegroundActive = includeMediaProjection
     }
 
     private fun updateNotification(channelName: String, statusText: String) {
@@ -1256,7 +2035,7 @@ class VoiceSessionService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val muteLabel = l.getString(if (muted) R.string.voice_unmute else R.string.voice_mute)
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_mic)
             .setContentTitle(l.getString(R.string.voice_service_notif_title, channelName.ifBlank { l.getString(R.string.app_name) }))
             .setContentText(statusText)
@@ -1264,6 +2043,16 @@ class VoiceSessionService : Service() {
             .setOnlyAlertOnce(true)
             .setContentIntent(openPending)
             .addAction(0, muteLabel, mutePending)
+        if (localScreenSharePhase == LocalScreenSharePhase.ACTIVE || localScreenSharePhase == LocalScreenSharePhase.STARTING) {
+            val stopSharePending = PendingIntent.getService(
+                this,
+                3,
+                Intent(this, VoiceSessionService::class.java).setAction(ACTION_STOP_SCREEN_SHARE),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(0, l.getString(R.string.screen_share_stop_short), stopSharePending)
+        }
+        return builder
             .addAction(0, l.getString(R.string.voice_leave), leavePending)
             .build()
     }
@@ -1290,7 +2079,7 @@ class VoiceSessionService : Service() {
             val statusText = when (state.phase) {
                 VoicePhase.CONNECTING -> loc().getString(R.string.voice_service_connecting)
                 VoicePhase.RECONNECTING -> loc().getString(R.string.voice_service_reconnecting)
-                else -> loc().getString(if (muted) R.string.voice_service_connected_muted else R.string.voice_service_connected_mic_on)
+                else -> currentNotificationStatusText()
             }
             updateNotification(activeChannelName.orEmpty(), statusText)
         }
@@ -1311,25 +2100,70 @@ class VoiceSessionService : Service() {
         const val ACTION_JOIN = "com.backspace.mobile.action.JOIN"
         const val ACTION_LEAVE = "com.backspace.mobile.action.LEAVE"
         const val ACTION_TOGGLE_MUTE = "com.backspace.mobile.action.TOGGLE_MUTE"
+        const val ACTION_START_SCREEN_SHARE = "com.backspace.mobile.action.START_SCREEN_SHARE"
+        const val ACTION_STOP_SCREEN_SHARE = "com.backspace.mobile.action.STOP_SCREEN_SHARE"
+        const val ACTION_SET_SCREEN_SHARE_AUDIO = "com.backspace.mobile.action.SET_SCREEN_SHARE_AUDIO"
 
         const val EXTRA_TOKEN = "token"
         const val EXTRA_CHANNEL_ID = "channel_id"
         const val EXTRA_CHANNEL_NAME = "channel_name"
         const val EXTRA_START_MUTED = "start_muted"
+        const val EXTRA_CAN_STREAM = "can_stream"
+        const val EXTRA_MEDIA_PROJECTION_RESULT_CODE = "media_projection_result_code"
+        const val EXTRA_MEDIA_PROJECTION_DATA = "media_projection_data"
+        const val EXTRA_SESSION_ID = "session_id"
+        const val EXTRA_INCLUDE_DEVICE_AUDIO = "include_device_audio"
 
-        fun join(context: Context, token: String, channelId: String, channelName: String, startMuted: Boolean = false) {
+        fun join(
+            context: Context,
+            token: String,
+            channelId: String,
+            channelName: String,
+            startMuted: Boolean = false,
+            canStream: Boolean = true,
+        ) {
             val intent = Intent(context, VoiceSessionService::class.java).apply {
                 action = ACTION_JOIN
                 putExtra(EXTRA_TOKEN, token)
                 putExtra(EXTRA_CHANNEL_ID, channelId)
                 putExtra(EXTRA_CHANNEL_NAME, channelName)
                 putExtra(EXTRA_START_MUTED, startMuted)
+                putExtra(EXTRA_CAN_STREAM, canStream)
             }
             ContextCompat.startForegroundService(context, intent)
         }
 
         fun toggleMute(context: Context) {
             context.startService(Intent(context, VoiceSessionService::class.java).setAction(ACTION_TOGGLE_MUTE))
+        }
+
+        fun startScreenShare(
+            context: Context,
+            sessionId: Long,
+            resultCode: Int,
+            mediaProjectionData: Intent,
+            includeDeviceAudio: Boolean = false,
+        ) {
+            val intent = Intent(context, VoiceSessionService::class.java).apply {
+                action = ACTION_START_SCREEN_SHARE
+                putExtra(EXTRA_SESSION_ID, sessionId)
+                putExtra(EXTRA_MEDIA_PROJECTION_RESULT_CODE, resultCode)
+                putExtra(EXTRA_MEDIA_PROJECTION_DATA, mediaProjectionData)
+                putExtra(EXTRA_INCLUDE_DEVICE_AUDIO, includeDeviceAudio)
+            }
+            context.startService(intent)
+        }
+
+        fun setScreenShareDeviceAudio(context: Context, enabled: Boolean) {
+            val intent = Intent(context, VoiceSessionService::class.java).apply {
+                action = ACTION_SET_SCREEN_SHARE_AUDIO
+                putExtra(EXTRA_INCLUDE_DEVICE_AUDIO, enabled)
+            }
+            context.startService(intent)
+        }
+
+        fun stopScreenShare(context: Context) {
+            context.startService(Intent(context, VoiceSessionService::class.java).setAction(ACTION_STOP_SCREEN_SHARE))
         }
 
         fun leave(context: Context) {
@@ -1361,8 +2195,14 @@ class VoiceSessionService : Service() {
             muted: Boolean,
         ) {
             val service = activeInstance
-            if (service != null && Looper.myLooper() == Looper.getMainLooper()) {
-                service.updateRemoteAudioMixInternal(volumeKey, trackType, volumePercent, muted)
+            if (service != null) {
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    service.updateRemoteAudioMixInternal(volumeKey, trackType, volumePercent, muted)
+                } else {
+                    service.serviceScope.launch {
+                        service.updateRemoteAudioMixInternal(volumeKey, trackType, volumePercent, muted)
+                    }
+                }
             } else {
                 VoiceVolumeStore(context.applicationContext)
                     .set(volumeKey, trackType, RemoteAudioMix(volumePercent, muted))

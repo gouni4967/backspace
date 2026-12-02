@@ -9,6 +9,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
@@ -57,6 +58,8 @@ class MainActivity : AppCompatActivity() {
     private var categories: List<com.backspace.mobile.data.CategoryItem> = emptyList(); private var channels: List<ChannelItem> = emptyList()
     private var channelsLoading = false; private var channelsError: String? = null; private var spacesReqId = 0; private var detailReqId = 0; private var chatPane: TextChatPane? = null
     private var pendingJoinChannel: ChannelItem? = null
+    private var pendingScreenShareSessionId: Long = 0L
+    private var pendingScreenShareIncludeAudio: Boolean = false
     private var pendingNotificationTarget: PushNotificationTarget? = null
     private var notifOpenReqId = 0
     private var voiceState: VoiceUiState = VoiceUiState()
@@ -121,6 +124,46 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (::settingsPane.isInitialized) settingsPane.onCameraPermissionResult(granted)
+    }
+
+    private val screenCaptureConsentLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val expectedSessionId = pendingScreenShareSessionId
+        val includeDeviceAudio = pendingScreenShareIncludeAudio
+        pendingScreenShareSessionId = 0L
+        pendingScreenShareIncludeAudio = false
+        val data = result.data
+        if (result.resultCode != RESULT_OK || data == null) {
+            android.widget.Toast.makeText(
+                this,
+                getString(R.string.screen_share_consent_cancelled),
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+            return@registerForActivityResult
+        }
+        val currentState = VoiceStateStore.state.value
+        if (currentState.phase != VoicePhase.CONNECTED ||
+            currentState.sessionId == 0L ||
+            (expectedSessionId != 0L && currentState.sessionId != expectedSessionId)
+        ) {
+            return@registerForActivityResult
+        }
+        if (!currentState.localScreenShare.canShare) {
+            android.widget.Toast.makeText(
+                this,
+                getString(R.string.voice_service_screen_share_no_permission),
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+            return@registerForActivityResult
+        }
+        VoiceSessionService.startScreenShare(
+            context = this,
+            sessionId = currentState.sessionId,
+            resultCode = result.resultCode,
+            mediaProjectionData = data,
+            includeDeviceAudio = includeDeviceAudio,
+        )
     }
 
     override fun attachBaseContext(newBase: Context) {
@@ -374,18 +417,15 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         ActiveConversationTracker.setForeground(false)
         if (::settingsPane.isInitialized) settingsPane.onHostStop()
-        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
-        if (!inPip) {
-            if (::activeVoicePane.isInitialized) activeVoicePane.releaseRenderers()
-            dmRetry?.cancel()
-            dmConnection.stop()
-        }
+        if (::activeVoicePane.isInitialized) activeVoicePane.releaseRenderers()
+        dmRetry?.cancel()
+        dmConnection.stop()
         super.onStop()
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && canEnterActiveVoicePip()) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && shouldAutoEnterActiveVoicePip()) {
             enterActiveVoicePip()
         }
     }
@@ -414,13 +454,19 @@ class MainActivity : AppCompatActivity() {
         return voiceState.phase == VoicePhase.CONNECTED || voiceState.phase == VoicePhase.RECONNECTING
     }
 
+    private fun shouldAutoEnterActiveVoicePip(): Boolean {
+        if (!canEnterActiveVoicePip()) return false
+        if (voiceState.localScreenShare.isActive && voiceState.screenShareTiles.isEmpty()) return false
+        return true
+    }
+
     private fun buildPipParams(): PictureInPictureParams? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
         val hasShares = voiceState.screenShareTiles.isNotEmpty()
         val ratio = if (hasShares) Rational(16, 9) else Rational(4, 3)
         val builder = PictureInPictureParams.Builder().setAspectRatio(ratio)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            builder.setAutoEnterEnabled(canEnterActiveVoicePip())
+            builder.setAutoEnterEnabled(shouldAutoEnterActiveVoicePip())
             builder.setSeamlessResizeEnabled(true)
         }
         return builder.build()
@@ -878,6 +924,9 @@ class MainActivity : AppCompatActivity() {
                 VoiceSessionService.setRemoteAudioMix(this, volumeKey, trackType, volumePercent, muted)
             },
             onEnterPip = if (supportsPip()) ::enterActiveVoicePip else null,
+            onRequestStartScreenShare = ::requestStartScreenShare,
+            onStopScreenShare = { VoiceSessionService.stopScreenShare(this) },
+            onToggleScreenShareAudio = { enabled -> VoiceSessionService.setScreenShareDeviceAudio(this, enabled) },
         )
         content.addView(activeVoicePane, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         container.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { topMargin = dp(6) })
@@ -1377,6 +1426,10 @@ class MainActivity : AppCompatActivity() {
             if (names.isNotEmpty()) {
                 append(getString(R.string.voice_bar_participants, names.joinToString(", ")))
             }
+            if (voiceState.localScreenShare.isActive) {
+                if (isNotEmpty()) append(" · ")
+                append(getString(R.string.voice_bar_sharing_self))
+            }
             if (voiceState.screenShareTiles.isNotEmpty()) {
                 if (isNotEmpty()) append(" · ")
                 append(getString(R.string.voice_bar_screen_shares, voiceState.screenShareTiles.size))
@@ -1416,6 +1469,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun leaveActiveVoice() {
+        pendingScreenShareSessionId = 0L
         activeVoicePane.close()
         if (voiceState.phase == VoicePhase.ERROR) {
             VoiceStateStore.reset()
@@ -1491,12 +1545,55 @@ class MainActivity : AppCompatActivity() {
         startVoiceJoin(channel)
     }
 
+    private fun requestStartScreenShare(includeDeviceAudio: Boolean = false) {
+        val currentState = VoiceStateStore.state.value
+        if (currentState.phase != VoicePhase.CONNECTED || currentState.sessionId == 0L) return
+        if (!currentState.localScreenShare.canShare) {
+            android.widget.Toast.makeText(
+                this,
+                getString(R.string.voice_service_screen_share_no_permission),
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+            return
+        }
+        val projectionManager = getSystemService(MediaProjectionManager::class.java)
+        if (projectionManager == null) {
+            android.widget.Toast.makeText(
+                this,
+                getString(R.string.screen_share_unavailable_device),
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+            return
+        }
+        pendingScreenShareSessionId = currentState.sessionId
+        pendingScreenShareIncludeAudio = includeDeviceAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        val launched = runCatching {
+            screenCaptureConsentLauncher.launch(projectionManager.createScreenCaptureIntent())
+        }.isSuccess
+        if (!launched) {
+            pendingScreenShareSessionId = 0L
+            pendingScreenShareIncludeAudio = false
+            android.widget.Toast.makeText(
+                this,
+                getString(R.string.screen_share_unavailable_device),
+                android.widget.Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
     private fun startVoiceJoin(channel: ChannelItem) {
         val current = session ?: return
         activeVoiceChannel = channel
         activeVoiceSpaceId = selectedSpaceId
         roomSheet?.dismiss()
-        VoiceSessionService.join(this, current.token, channel.id, channel.name, joinMuted || !channel.can(21))
+        VoiceSessionService.join(
+            context = this,
+            token = current.token,
+            channelId = channel.id,
+            channelName = channel.name,
+            startMuted = joinMuted || !channel.can(ChannelItem.SPEAK),
+            canStream = channel.can(ChannelItem.STREAM),
+        )
         activeVoicePane.open()
         renderActiveVoice()
     }
@@ -1511,6 +1608,8 @@ class MainActivity : AppCompatActivity() {
     }
     private fun logout() {
         val previousToken = session?.token
+        pendingScreenShareSessionId = 0L
+        pendingScreenShareIncludeAudio = false
         pendingNotificationTarget = null
         notifOpenReqId++
         PushManager.unregisterOnLogout(applicationContext, previousToken)

@@ -22,6 +22,11 @@ import { useVoiceStore, type VoiceConnectionQuality } from '../stores/voiceStore
 import { myRowForOrigin } from '../stores/authStore';
 import { useUIStore } from '../stores/uiStore';
 import type { User } from '@backspace/shared';
+import {
+  isScreenShareAudioPublisherIdentity,
+  screenShareAudioOwnerIdentity,
+  screenShareAudioPublisherIdentity,
+} from '@backspace/shared/src/livekit';
 import { broadcastVoiceStatus, clearSpaceVoiceForDmCall } from '../utils/voice';
 import { consumeIntentionalCameraOff, markIntentionalCameraOff } from '../utils/voiceActions';
 import { dmCallChannelId, dmCallOrigin, dmCallRoomKey, voiceSessionOrigin } from '../utils/dmCall';
@@ -156,12 +161,21 @@ export function deriveGridTiles(participants: ParticipantInfo[]): GridTile[] {
 export function setStreamSubscription(room: Room | null, targetIdentity: string, subscribed: boolean) {
   if (!room) return;
   const rp = room.remoteParticipants.get(targetIdentity);
-  if (!rp) return;
-  rp.trackPublications.forEach((pub) => {
-    if (pub.source === Track.Source.ScreenShare || pub.source === Track.Source.ScreenShareAudio) {
-      (pub as RemoteTrackPublication).setSubscribed(subscribed);
-    }
-  });
+  if (rp) {
+    rp.trackPublications.forEach((pub) => {
+      if (pub.source === Track.Source.ScreenShare || pub.source === Track.Source.ScreenShareAudio) {
+        (pub as RemoteTrackPublication).setSubscribed(subscribed);
+      }
+    });
+  }
+  const companion = room.remoteParticipants.get(screenShareAudioPublisherIdentity(targetIdentity));
+  if (companion && screenShareAudioOwnerIdentity(companion.identity, companion.metadata) === targetIdentity) {
+    companion.trackPublications.forEach((pub) => {
+      if (pub.source === Track.Source.ScreenShareAudio) {
+        (pub as RemoteTrackPublication).setSubscribed(subscribed);
+      }
+    });
+  }
 }
 
 export function setCameraSubscription(room: Room | null, targetIdentity: string, subscribed: boolean) {
@@ -351,6 +365,17 @@ export function useLiveKit() {
     }
 
     const allParticipants: ParticipantInfo[] = [];
+    const companionsByOwner = new Map<string, RemoteParticipant>();
+    const primaryRemotes: RemoteParticipant[] = [];
+    r.remoteParticipants.forEach((rp) => {
+      const ownerIdentity = screenShareAudioOwnerIdentity(rp.identity, rp.metadata);
+      if (ownerIdentity) {
+        companionsByOwner.set(ownerIdentity, rp);
+      } else {
+        primaryRemotes.push(rp);
+      }
+    });
+
     const processParticipant = (p: Participant, isLocal: boolean) => {
       if (!p.identity) return;
       const { username } = parseIdentity(p.identity);
@@ -403,6 +428,18 @@ export function useLiveKit() {
         else if (pub.source === Track.Source.ScreenShareAudio) screenAudioTrack = mt;
       });
 
+      if (!isLocal && !screenAudioTrack) {
+        const companion = companionsByOwner.get(p.identity);
+        companion?.trackPublications.forEach((pub) => {
+          if (screenAudioTrack) return;
+          if (pub.source !== Track.Source.ScreenShareAudio) return;
+          if (pub.isMuted || !pub.isSubscribed) return;
+          const mt = pub.track?.mediaStreamTrack;
+          if (!mt || mt.readyState !== 'live') return;
+          screenAudioTrack = mt;
+        });
+      }
+
       const userState = useVoiceStore.getState().voiceUserStates.get(userId);
       let isPartDeafened = false;
       let isPartMuted = !p.isMicrophoneEnabled;
@@ -449,7 +486,7 @@ export function useLiveKit() {
       });
     };
     processParticipant(r.localParticipant, true);
-    r.remoteParticipants.forEach((p) => processParticipant(p, false));
+    primaryRemotes.forEach((p) => processParticipant(p, false));
     useVoiceStore.getState().setParticipants(allParticipants);
     SpeakingDetector.getInstance().syncTracks(allParticipants);
   }, []);
@@ -835,6 +872,7 @@ export function useLiveKit() {
       const guardedUpdate = () => { if (isCurrent()) updateParticipants(); };
       newRoom.on(RoomEvent.ParticipantConnected, (participant) => {
         guardedUpdate();
+        if (isScreenShareAudioPublisherIdentity(participant.identity)) return;
         // Notify new participant of our effective deafen state
         const vsConn = useVoiceStore.getState();
         const cvIdConn = vsConn.currentVoiceChannelId;
@@ -852,6 +890,10 @@ export function useLiveKit() {
         }
       });
       newRoom.on(RoomEvent.ParticipantDisconnected, (participant: RemoteParticipant) => {
+        if (isScreenShareAudioPublisherIdentity(participant.identity)) {
+          guardedUpdate();
+          return;
+        }
         // Left between a republish's two publications: its share ends with it.
         const bridgedShareEnded = republish.cancel(participant.identity);
         if (!isCurrent()) return;
@@ -967,6 +1009,18 @@ export function useLiveKit() {
       newRoom.on(RoomEvent.ParticipantMetadataChanged, guardedUpdate);
       newRoom.on(RoomEvent.TrackPublished, (publication: RemoteTrackPublication, participant: RemoteParticipant) => {
         if (!isCurrent()) return;
+        const companionOwner = screenShareAudioOwnerIdentity(participant.identity, participant.metadata);
+        if (companionOwner) {
+          if (
+            publication.source === Track.Source.ScreenShareAudio &&
+            companionOwner !== newRoom.localParticipant.identity &&
+            useVoiceStore.getState().watchingStreams.has(resolveParticipantUserId(companionOwner))
+          ) {
+            publication.setSubscribed(true);
+          }
+          updateParticipants();
+          return;
+        }
         if (
           publication.source !== Track.Source.ScreenShare &&
           publication.source !== Track.Source.ScreenShareAudio
@@ -995,6 +1049,10 @@ export function useLiveKit() {
       });
       newRoom.on(RoomEvent.TrackUnpublished, (publication: RemoteTrackPublication, participant: RemoteParticipant) => {
         if (!isCurrent()) return;
+        if (isScreenShareAudioPublisherIdentity(participant.identity)) {
+          updateParticipants();
+          return;
+        }
         // An announced republish keeps the watch and the stream's audio
         // settings for the next publication; anything else ends the share.
         if (
@@ -1007,9 +1065,11 @@ export function useLiveKit() {
         updateParticipants();
       });
       newRoom.on(RoomEvent.DataReceived, (payload: Uint8Array, participant?: RemoteParticipant) => {
+        if (participant && isScreenShareAudioPublisherIdentity(participant.identity)) return;
         if (isCurrent()) handleDataReceived(newRoom, payload, participant, republish, resume);
       });
       newRoom.on(RoomEvent.ConnectionQualityChanged, (quality: ConnectionQuality, participant: Participant) => {
+        if (isScreenShareAudioPublisherIdentity(participant.identity)) return;
         const normalizedQuality = toVoiceConnectionQuality(quality);
         useVoiceStore.getState().setConnectionQuality(normalizedQuality, participant.identity);
         if (participant.identity === newRoom.localParticipant.identity) {
@@ -1052,7 +1112,13 @@ export function useLiveKit() {
             // are here. A signal resume counts too: its signal is live again
             // (SignalResumed) before the room is Connected (Resumed, after the
             // ICE restart), so a viewer can really leave in between.
-            useVoiceStore.getState().retainWatchers(new Set(newRoom.remoteParticipants.keys()));
+            useVoiceStore.getState().retainWatchers(
+              new Set(
+                [...newRoom.remoteParticipants.keys()].filter(
+                  (id) => !isScreenShareAudioPublisherIdentity(id),
+                ),
+              ),
+            );
             if (fullReconnect) {
               fullReconnect = false;
               // The shares this viewer was watching come back as they are
@@ -1137,6 +1203,7 @@ export function useLiveKit() {
 
       // Subscribe to non-screen-share tracks from existing participants (safety net)
       newRoom.remoteParticipants.forEach((rp) => {
+        if (isScreenShareAudioPublisherIdentity(rp.identity)) return;
         rp.trackPublications.forEach((pub) => {
           if (
             pub.source !== Track.Source.ScreenShare &&
