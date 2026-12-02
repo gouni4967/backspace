@@ -184,7 +184,12 @@
     <string name="chat_send">Send</string>
     <string name="chat_sending">Sending</string>
     <string name="chat_uploading">Uploading…</string>
+    <string name="chat_attach_menu_desc">Attachment menu</string>
+    <string name="chat_attach_photo">Photo</string>
+    <string name="chat_attach_photo_desc">Attach photos</string>
+    <string name="chat_attach_file">File</string>
     <string name="chat_attach_file_desc">Attach files</string>
+    <string name="chat_attach_photo_only">Only image files can be selected</string>
     <string name="chat_attach_no_permission">You do not have permission to attach files in this channel</string>
     <string name="chat_attach_picker_unavailable">Could not open the file picker</string>
     <string name="chat_attachment_upload_failed">Failed to upload file</string>
@@ -214,6 +219,11 @@
     <string name="chat_no_content">(No content)</string>
     <string name="chat_edited">Edited</string>
     <string name="chat_download_attachment">Download · %1$s</string>
+    <string name="chat_image_loading">Loading image…</string>
+    <string name="chat_image_load_failed">Could not load image</string>
+    <string name="chat_image_preview_desc">View image %1$s</string>
+    <string name="chat_image_download">Download</string>
+    <string name="chat_image_download_desc">Download %1$s</string>
     <string name="chat_invite_title">Space Invite</string>
     <string name="chat_invite_confirm">Join this space?</string>
     <string name="chat_invite_open_web">Open in Web</string>

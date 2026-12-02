@@ -184,7 +184,12 @@
     <string name="chat_send">전송</string>
     <string name="chat_sending">전송 중</string>
     <string name="chat_uploading">업로드 중</string>
+    <string name="chat_attach_menu_desc">첨부 메뉴</string>
+    <string name="chat_attach_photo">사진</string>
+    <string name="chat_attach_photo_desc">사진 첨부</string>
+    <string name="chat_attach_file">파일</string>
     <string name="chat_attach_file_desc">파일 첨부</string>
+    <string name="chat_attach_photo_only">사진만 선택할 수 있습니다</string>
     <string name="chat_attach_no_permission">이 채널에서는 파일을 첨부할 수 없습니다</string>
     <string name="chat_attach_picker_unavailable">파일 선택기를 열 수 없습니다</string>
     <string name="chat_attachment_upload_failed">파일 업로드에 실패했습니다</string>
@@ -214,6 +219,11 @@
     <string name="chat_no_content">(내용 없음)</string>
     <string name="chat_edited">수정됨</string>
     <string name="chat_download_attachment">다운로드 · %1$s</string>
+    <string name="chat_image_loading">이미지 불러오는 중...</string>
+    <string name="chat_image_load_failed">이미지를 불러오지 못했습니다</string>
+    <string name="chat_image_preview_desc">%1$s 이미지 크게 보기</string>
+    <string name="chat_image_download">다운로드</string>
+    <string name="chat_image_download_desc">%1$s 다운로드</string>
     <string name="chat_invite_title">스페이스 초대</string>
     <string name="chat_invite_confirm">이 스페이스에 참가할까요?</string>
     <string name="chat_invite_open_web">웹에서 열기</string>

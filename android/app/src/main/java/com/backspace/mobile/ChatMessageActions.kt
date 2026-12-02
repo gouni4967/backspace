@@ -26,8 +26,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private val HTTP_URL_PATTERN: Pattern =
     Pattern.compile("""(?i)\bhttps?://[^\s<>"'`]+""")
-private val ENCODED_TRAVERSAL_PATTERN: Pattern =
-    Pattern.compile("""(?i)%(?:2e|2f|5c|00)""")
 private val INVALID_FILENAME_CHARS_REGEX =
     Regex("""[\\/:*?"<>|\u0000-\u001F\u007F]+""")
 private val MULTI_DOT_REGEX = Regex("""\.{2,}""")
@@ -84,31 +82,22 @@ fun enqueueChatAttachment(
     serverUrl: String,
     filename: String,
     title: String,
+    authToken: String? = null,
+    trustedOrigin: String = BuildConfig.BASE_URL,
 ) {
     val locCtx = AppSettingsStore.localizedContext(context)
-    val baseUrl = parseTrustedHttpsBaseUrl(serverUrl)
-    if (baseUrl == null || !isSafeUploadFilename(filename)) {
+    val resolved = ChatImageAttachments.resolveAttachmentUrl(
+        rawRef = filename,
+        channelOrigin = serverUrl,
+        trustedSessionOrigin = trustedOrigin,
+    )
+    if (resolved == null) {
         showToast(locCtx, locCtx.getString(R.string.chat_attachment_invalid))
         return
     }
 
-    val downloadUrl = HttpUrl.Builder()
-        .scheme(baseUrl.scheme)
-        .host(baseUrl.host)
-        .port(baseUrl.port)
-        .addPathSegment("api")
-        .addPathSegment("uploads")
-        .addPathSegment(filename)
-        .build()
-
-    if (downloadUrl.scheme != baseUrl.scheme ||
-        downloadUrl.host != baseUrl.host ||
-        downloadUrl.port != baseUrl.port ||
-        downloadUrl.pathSegments != listOf("api", "uploads", filename)
-    ) {
-        showToast(locCtx, locCtx.getString(R.string.chat_attachment_invalid))
-        return
-    }
+    val downloadUrl = resolved.url
+    val safeLeafFilename = downloadUrl.pathSegments.last()
 
     val downloadManager = context.getSystemService(DownloadManager::class.java)
     if (downloadManager == null) {
@@ -117,9 +106,9 @@ fun enqueueChatAttachment(
     }
 
     val displayTitle = sanitizeFileName(title)
-        .ifEmpty { sanitizeFileName(filename) }
+        .ifEmpty { sanitizeFileName(safeLeafFilename) }
         .ifEmpty { locCtx.getString(R.string.chat_attachment_default_name) }
-    val destinationName = buildUniqueDestinationName(title, filename)
+    val destinationName = buildUniqueDestinationName(title, safeLeafFilename)
 
     try {
         val request = DownloadManager.Request(Uri.parse(downloadUrl.toString()))
@@ -198,22 +187,6 @@ private fun parseSafeHttpUrl(rawUrl: String): HttpUrl? {
     if (parsed.host.isBlank()) return null
     if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
     return parsed
-}
-
-private fun parseTrustedHttpsBaseUrl(serverUrl: String): HttpUrl? {
-    val parsed = parseSafeHttpUrl(serverUrl) ?: return null
-    if (parsed.scheme != "https") return null
-    if (parsed.query != null || parsed.fragment != null) return null
-    return parsed
-}
-
-private fun isSafeUploadFilename(filename: String): Boolean {
-    if (filename.isBlank() || filename != filename.trim()) return false
-    if (filename == "." || filename == ".." || filename.contains("..")) return false
-    if (filename.contains('/') || filename.contains('\\')) return false
-    if (filename.any { it.code < 0x20 || it.code == 0x7F }) return false
-    if (ENCODED_TRAVERSAL_PATTERN.matcher(filename).find()) return false
-    return true
 }
 
 private fun buildUniqueDestinationName(originalName: String, fallbackFilename: String): String {

@@ -31,6 +31,14 @@ object BackspaceApi {
     private val baseUrl = BuildConfig.BASE_URL.trimEnd('/')
     private val avatarCache = android.util.LruCache<String, android.graphics.Bitmap>(64)
     private val bannerCache = android.util.LruCache<String, android.graphics.Bitmap>(16)
+    private val chatThumbCache = object : android.util.LruCache<String, android.graphics.Bitmap>(12 * 1024) {
+        override fun sizeOf(key: String, value: android.graphics.Bitmap): Int =
+            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
+    private val chatFullImageCache = object : android.util.LruCache<String, android.graphics.Bitmap>(16 * 1024) {
+        override fun sizeOf(key: String, value: android.graphics.Bitmap): Int =
+            (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
 
     enum class ProfileImageKind(val baseName: String, val maxDimension: Int) {
         AVATAR("avatar", 512),
@@ -271,7 +279,13 @@ object BackspaceApi {
             rawSize = countStreamBytes(resolver, uri)
         }
         val name = TusAttachmentUploader.sanitizeUploadFilename(rawName ?: uri.lastPathSegment)
-        val mime = TusAttachmentUploader.sanitizeMimeType(resolver.getType(uri))
+        val rawMime = resolver.getType(uri)
+        val sanitizedMime = TusAttachmentUploader.sanitizeMimeType(rawMime)
+        val mime = if (sanitizedMime == "application/octet-stream") {
+            com.backspace.mobile.ChatImageAttachments.inferImageMimeTypeFromName(name) ?: sanitizedMime
+        } else {
+            sanitizedMime
+        }
         PickedDocumentInfo(displayName = name, mimeType = mime, sizeBytes = rawSize)
     }
 
@@ -684,6 +698,169 @@ object BackspaceApi {
     fun clearAvatarCache() {
         avatarCache.evictAll()
         bannerCache.evictAll()
+        clearChatImageCache()
+    }
+
+    fun clearChatImageCache() {
+        chatThumbCache.evictAll()
+        chatFullImageCache.evictAll()
+    }
+
+    private fun chatImageCacheKey(url: okhttp3.HttpUrl, maxDimension: Int): String =
+        "$maxDimension|$url"
+
+    internal fun getCachedChatThumbnail(
+        attachment: com.backspace.mobile.data.ChatAttachment,
+        channelOrigin: String?,
+        maxDimension: Int,
+    ): android.graphics.Bitmap? {
+        val candidates = com.backspace.mobile.ChatImageAttachments.thumbnailCandidateUrls(
+            attachment = attachment,
+            channelOrigin = channelOrigin,
+            trustedSessionOrigin = baseUrl,
+        )
+        for (candidate in candidates) {
+            chatThumbCache.get(chatImageCacheKey(candidate.url, maxDimension))?.let { return it }
+        }
+        return null
+    }
+
+    internal fun getCachedChatFullImage(
+        attachment: com.backspace.mobile.data.ChatAttachment,
+        channelOrigin: String?,
+        maxDimension: Int,
+    ): android.graphics.Bitmap? {
+        val target = com.backspace.mobile.ChatImageAttachments.fullImageUrl(
+            attachment = attachment,
+            channelOrigin = channelOrigin,
+            trustedSessionOrigin = baseUrl,
+        ) ?: return null
+        return chatFullImageCache.get(chatImageCacheKey(target.url, maxDimension))
+    }
+
+    internal suspend fun loadChatAttachmentThumbnail(
+        token: String?,
+        attachment: com.backspace.mobile.data.ChatAttachment,
+        channelOrigin: String?,
+        maxDimension: Int,
+    ): android.graphics.Bitmap? {
+        val boundedDim = maxDimension.coerceIn(128, com.backspace.mobile.ChatImageAttachments.MAX_THUMBNAIL_DECODE_DIM)
+        val candidates = com.backspace.mobile.ChatImageAttachments.thumbnailCandidateUrls(
+            attachment = attachment,
+            channelOrigin = channelOrigin,
+            trustedSessionOrigin = baseUrl,
+        )
+        if (candidates.isEmpty()) return null
+        val allowGenericOctet = attachment.mimetype.isNullOrBlank() ||
+            attachment.mimetype.substringBefore(';').trim().equals("application/octet-stream", ignoreCase = true)
+        for (candidate in candidates) {
+            val cacheKey = chatImageCacheKey(candidate.url, boundedDim)
+            chatThumbCache.get(cacheKey)?.let { return it }
+            val bytes = com.backspace.mobile.ChatImageAttachments.fetchBoundedImageBytes(
+                client = httpClient,
+                target = candidate,
+                authToken = token,
+                maxBytes = com.backspace.mobile.ChatImageAttachments.MAX_THUMBNAIL_BYTES,
+                allowGenericOctetStream = allowGenericOctet,
+            ) ?: continue
+            val bitmap = withContext(Dispatchers.Default) {
+                decodeBoundedAttachmentBitmap(
+                    raw = bytes,
+                    maxDimension = boundedDim,
+                    maxDecodedPixels = com.backspace.mobile.ChatImageAttachments.MAX_THUMBNAIL_DECODED_PIXELS,
+                )
+            }
+            if (bitmap != null) {
+                chatThumbCache.put(cacheKey, bitmap)
+                return bitmap
+            }
+        }
+        return null
+    }
+
+    internal suspend fun loadChatAttachmentFullImage(
+        token: String?,
+        attachment: com.backspace.mobile.data.ChatAttachment,
+        channelOrigin: String?,
+        maxDimension: Int,
+    ): android.graphics.Bitmap? {
+        val boundedDim = maxDimension.coerceIn(512, com.backspace.mobile.ChatImageAttachments.MAX_FULL_DECODE_DIM)
+        val target = com.backspace.mobile.ChatImageAttachments.fullImageUrl(
+            attachment = attachment,
+            channelOrigin = channelOrigin,
+            trustedSessionOrigin = baseUrl,
+        ) ?: return null
+        val cacheKey = chatImageCacheKey(target.url, boundedDim)
+        chatFullImageCache.get(cacheKey)?.let { return it }
+        val allowGenericOctet = attachment.mimetype.isNullOrBlank() ||
+            attachment.mimetype.substringBefore(';').trim().equals("application/octet-stream", ignoreCase = true)
+        val bytes = com.backspace.mobile.ChatImageAttachments.fetchBoundedImageBytes(
+            client = httpClient,
+            target = target,
+            authToken = token,
+            maxBytes = com.backspace.mobile.ChatImageAttachments.MAX_FULL_IMAGE_BYTES,
+            allowGenericOctetStream = allowGenericOctet,
+        ) ?: return null
+        val bitmap = withContext(Dispatchers.Default) {
+            decodeBoundedAttachmentBitmap(
+                raw = bytes,
+                maxDimension = boundedDim,
+                maxDecodedPixels = com.backspace.mobile.ChatImageAttachments.MAX_FULL_DECODED_PIXELS,
+            )
+        } ?: return null
+        chatFullImageCache.put(cacheKey, bitmap)
+        return bitmap
+    }
+
+    private fun decodeBoundedAttachmentBitmap(
+        raw: ByteArray,
+        maxDimension: Int,
+        maxDecodedPixels: Long,
+    ): android.graphics.Bitmap? {
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+        val sample = com.backspace.mobile.ChatImageAttachments.computeDecodeInSampleSize(
+            srcWidth = bounds.outWidth,
+            srcHeight = bounds.outHeight,
+            maxDimensionPx = maxDimension,
+            maxDecodedPixels = maxDecodedPixels,
+        ) ?: return null
+        val decoded = android.graphics.BitmapFactory.decodeByteArray(
+            raw,
+            0,
+            raw.size,
+            android.graphics.BitmapFactory.Options().apply { inSampleSize = sample },
+        ) ?: return null
+
+        val orientation = runCatching {
+            android.media.ExifInterface(java.io.ByteArrayInputStream(raw)).getAttributeInt(
+                android.media.ExifInterface.TAG_ORIENTATION,
+                android.media.ExifInterface.ORIENTATION_NORMAL,
+            )
+        }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
+
+        val matrix = android.graphics.Matrix()
+        when (orientation) {
+            android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            android.media.ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            android.media.ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f) }
+            android.media.ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            android.media.ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f) }
+            android.media.ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+        }
+        val maxSide = maxOf(decoded.width, decoded.height)
+        if (maxSide > maxDimension) {
+            val scale = maxDimension.toFloat() / maxSide.toFloat()
+            matrix.postScale(scale, scale)
+        }
+        if (matrix.isIdentity) return decoded
+        val transformed = runCatching {
+            android.graphics.Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
+        }.getOrNull()
+        if (transformed == null) return decoded
+        if (transformed !== decoded) decoded.recycle()
+        return transformed
     }
 
     suspend fun loadChatAvatar(avatar: String): android.graphics.Bitmap? =
@@ -1277,12 +1454,17 @@ object BackspaceApi {
         val attachments = (0 until (atts?.length() ?: 0)).mapNotNull { index ->
             val entry = atts?.optJSONObject(index) ?: return@mapNotNull null
             val filename = entry.optStr("filename") ?: return@mapNotNull null
+            val width = if (!entry.has("width") || entry.isNull("width")) null else entry.optInt("width", -1).takeIf { it > 0 }
+            val height = if (!entry.has("height") || entry.isNull("height")) null else entry.optInt("height", -1).takeIf { it > 0 }
             com.backspace.mobile.data.ChatAttachment(
                 filename = filename,
                 originalName = entry.optStr("originalName") ?: filename,
                 id = entry.optStr("id"),
                 size = entry.optLong("size", -1L),
                 mimetype = entry.optStr("mimetype"),
+                thumbnailFilename = entry.optStr("thumbnailFilename"),
+                width = width,
+                height = height,
             )
         }
         return com.backspace.mobile.data.MessageItem(

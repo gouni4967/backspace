@@ -8,6 +8,7 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.*
 import android.widget.*
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
@@ -79,11 +80,19 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         val channelId: String,
         val token: String,
         val origin: String?,
+        val imagesOnly: Boolean = false,
     )
     private var pendingPicker: PendingPickerContext? = null
     private val documentPicker = act.registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         onDocumentsPicked(uris)
     }
+    private val photoPicker = act.registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
+        onDocumentsPicked(uris)
+    }
+    private var attachMenuPopup: PopupWindow? = null
+    private var imagePreviewDialog: ChatImagePreviewDialog? = null
+    private var renderImageGen = 0
+    private val thumbnailLoadJobs = mutableListOf<kotlinx.coroutines.Job>()
     private var notifReq = 0; private var notifSaving = false; private var notifLoaded = false
     private var isGroupDm = false
     private var dmNotifMuted = false; private var dmNotifMutedUntil: Long? = null
@@ -119,7 +128,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         visibility = GONE
         addView(draftAttachmentsRow, ViewGroup.LayoutParams(-2, -2))
     }
-    private val attachBtn = act.actionBtn("+", C_SURF) { launchDocumentPicker() }.apply {
+    private val attachBtn = act.actionBtn("+", C_SURF) { toggleAttachMenu() }.apply {
         textSize = 20f
         setTextColor(C_LAVENDER)
         setTypeface(null, Typeface.BOLD)
@@ -129,7 +138,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         minHeight = act.dp(44)
         minimumHeight = act.dp(44)
         setPadding(act.dp(10), act.dp(6), act.dp(10), act.dp(6))
-        contentDescription = act.getString(R.string.chat_attach_file_desc)
+        contentDescription = act.getString(R.string.chat_attach_menu_desc)
     }
     private val input = EditText(act).apply {
         textSize = 17f; setTextColor(C_TEXT); setHintTextColor(C_MUTED); background = act.box(C_INPUT, 12, C_BORDER)
@@ -166,6 +175,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
     fun sync(auth: String, updated: ChannelItem) {
         val clearDrafts = ChatAttachmentDraftPolicy.shouldClearAttachmentsOnSync(ch, token, updated, auth)
         val hadDrafts = draftAttachments.isNotEmpty()
+        if (clearDrafts || !updated.canAttachFiles()) dismissAttachMenu()
         if (clearDrafts) clearDraftAttachments()
         token = auth; ch = updated; syncChrome(updated)
         if (clearDrafts && hadDrafts && !updated.canAttachFiles() && updated.can(ChannelItem.SEND)) {
@@ -175,6 +185,10 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
     fun onSessionTokenChanged(newToken: String) {
         if (token == null || token == newToken) return
         val hadDrafts = draftAttachments.isNotEmpty()
+        dismissAttachMenu()
+        dismissImagePreview()
+        cancelThumbnailLoads()
+        BackspaceApi.clearChatImageCache()
         clearDraftAttachments()
         token = newToken
         if (visibility == VISIBLE) {
@@ -183,10 +197,22 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         }
     }
     fun cancelDraftUploads() {
+        dismissAttachMenu()
+        dismissImagePreview()
+        cancelThumbnailLoads()
         clearDraftAttachments()
+    }
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        dismissAttachMenu()
+        dismissImagePreview()
+        cancelThumbnailLoads()
     }
     fun close() {
         ch?.id?.let { ActiveConversationTracker.clearIfCurrent(it) }
+        dismissAttachMenu()
+        dismissImagePreview()
+        cancelThumbnailLoads()
         notifDialog?.dismiss(); notifDialog = null
         clearDraftAttachments()
         incomingRefresh?.cancel(); avatarRequest?.cancel(); dmProfile = null; isGroupDm = false; afterRead = null
@@ -221,7 +247,10 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         notifDialog?.dismiss(); notifDialog = null
         showConversationAvatar(target, profile)
         val resetDrafts = ChatAttachmentDraftPolicy.shouldResetDraftsOnOpen(ch, token, target, auth)
+        dismissAttachMenu()
         if (resetDrafts) {
+            dismissImagePreview()
+            cancelThumbnailLoads()
             clearDraftAttachments()
             input.text.clear()
             msgs = emptyList()
@@ -292,6 +321,173 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         )
     }
 
+    private fun dismissAttachMenu() {
+        attachMenuPopup?.dismiss()
+        attachMenuPopup = null
+    }
+
+    private fun dismissImagePreview() {
+        imagePreviewDialog?.dismiss()
+        imagePreviewDialog = null
+    }
+
+    private fun cancelThumbnailLoads() {
+        renderImageGen++
+        val toCancel = thumbnailLoadJobs.toList()
+        thumbnailLoadJobs.clear()
+        toCancel.forEach { it.cancel() }
+    }
+
+    private fun toggleAttachMenu() {
+        if (attachMenuPopup?.isShowing == true) {
+            dismissAttachMenu()
+            return
+        }
+        val c = ch ?: return
+        if (sending || !c.canAttachFiles()) {
+            setStatus(act.getString(R.string.chat_attach_no_permission))
+            return
+        }
+        showAttachMenu()
+    }
+
+    private fun buildAttachMenuItem(
+        labelText: String,
+        descText: String,
+        onClick: () -> Unit,
+    ): TextView = TextView(act).apply {
+        text = labelText
+        textSize = 14f
+        setTextColor(C_TEXT)
+        setTypeface(null, Typeface.BOLD)
+        gravity = Gravity.CENTER_VERTICAL or Gravity.START
+        minWidth = act.dp(120)
+        minimumWidth = act.dp(120)
+        minHeight = act.dp(42)
+        minimumHeight = act.dp(42)
+        setPadding(act.dp(14), act.dp(10), act.dp(14), act.dp(10))
+        background = RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x30C4B5FD),
+            act.box(Color.TRANSPARENT, 10),
+            act.box(Color.WHITE, 10),
+        )
+        isClickable = true
+        isFocusable = true
+        contentDescription = descText
+        accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(
+                host: View,
+                info: android.view.accessibility.AccessibilityNodeInfo,
+            ) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = Button::class.java.name
+            }
+        }
+        setOnClickListener {
+            dismissAttachMenu()
+            onClick()
+        }
+    }
+
+    private fun showAttachMenu() {
+        dismissAttachMenu()
+        val menuView = LinearLayout(act).apply {
+            orientation = VERTICAL
+            background = act.box(0xFF222230.toInt(), 14, 0xFF3E3A58.toInt())
+            setPadding(act.dp(6), act.dp(6), act.dp(6), act.dp(6))
+            addView(
+                buildAttachMenuItem(
+                    labelText = act.getString(R.string.chat_attach_photo),
+                    descText = act.getString(R.string.chat_attach_photo_desc),
+                    onClick = ::launchPhotoPicker,
+                ),
+                LayoutParams(-1, -2),
+            )
+            addView(
+                View(act).apply { setBackgroundColor(0xFF302E44.toInt()) },
+                LayoutParams(-1, act.dp(1).coerceAtLeast(1)).apply {
+                    marginStart = act.dp(6)
+                    marginEnd = act.dp(6)
+                },
+            )
+            addView(
+                buildAttachMenuItem(
+                    labelText = act.getString(R.string.chat_attach_file),
+                    descText = act.getString(R.string.chat_attach_file_desc),
+                    onClick = ::launchDocumentPicker,
+                ),
+                LayoutParams(-1, -2),
+            )
+        }
+        menuView.measure(
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+        )
+        val anchorLoc = IntArray(2)
+        attachBtn.getLocationInWindow(anchorLoc)
+        val windowWidth = act.window?.decorView?.width?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val pos = ChatImageAttachments.computePopupAboveAnchor(
+            anchorX = anchorLoc[0],
+            anchorY = anchorLoc[1],
+            anchorWidth = attachBtn.width,
+            popupWidth = menuView.measuredWidth,
+            popupHeight = menuView.measuredHeight,
+            windowWidth = windowWidth,
+            gapPx = act.dp(6),
+            marginPx = act.dp(10),
+            isRtl = layoutDirection == View.LAYOUT_DIRECTION_RTL,
+        )
+        val popup = PopupWindow(
+            menuView,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            true,
+        ).apply {
+            isOutsideTouchable = true
+            isTouchable = true
+            isClippingEnabled = true
+            inputMethodMode = PopupWindow.INPUT_METHOD_NEEDED
+            elevation = act.dp(10).toFloat()
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        }
+        popup.setOnDismissListener {
+            if (attachMenuPopup === popup) attachMenuPopup = null
+        }
+        attachMenuPopup = popup
+        runCatching {
+            popup.showAtLocation(attachBtn, Gravity.NO_GRAVITY, pos.x, pos.y)
+        }.onFailure {
+            attachMenuPopup = null
+        }
+    }
+
+    private fun launchPhotoPicker() {
+        val auth = token ?: return
+        val c = ch ?: return
+        if (sending || !c.canAttachFiles()) {
+            setStatus(act.getString(R.string.chat_attach_no_permission))
+            return
+        }
+        val reqId = ++pickerReq
+        pendingPicker = PendingPickerContext(
+            reqId = reqId,
+            sessionGen = draftSessionGen,
+            channelId = c.id,
+            token = auth,
+            origin = c.origin,
+            imagesOnly = true,
+        )
+        val request = PickVisualMediaRequest.Builder()
+            .setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            .build()
+        val launched = runCatching { photoPicker.launch(request) }.isSuccess ||
+            runCatching { documentPicker.launch(arrayOf("image/*")) }.isSuccess
+        if (!launched) {
+            pendingPicker = null
+            setStatus(act.getString(R.string.chat_attach_picker_unavailable))
+        }
+    }
+
     private fun launchDocumentPicker() {
         val auth = token ?: return
         val c = ch ?: return
@@ -306,6 +502,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
             channelId = c.id,
             token = auth,
             origin = c.origin,
+            imagesOnly = false,
         )
         val launched = runCatching { documentPicker.launch(arrayOf("*/*")) }.isSuccess
         if (!launched) {
@@ -332,10 +529,16 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
             return
         }
         setStatus(null)
-        uris.forEach { uri -> stagePickedDocument(uri, auth, current, expected.sessionGen) }
+        uris.forEach { uri -> stagePickedDocument(uri, auth, current, expected.sessionGen, expected.imagesOnly) }
     }
 
-    private fun stagePickedDocument(uri: Uri, auth: String, target: ChannelItem, sessionGen: Int) {
+    private fun stagePickedDocument(
+        uri: Uri,
+        auth: String,
+        target: ChannelItem,
+        sessionGen: Int,
+        imagesOnly: Boolean,
+    ) {
         act.lifecycleScope.launch {
             val inspected = runCatching { BackspaceApi.inspectPickedDocument(act.contentResolver, uri) }
             if (sessionGen != draftSessionGen ||
@@ -348,6 +551,10 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                 return@launch
             }
             inspected.onSuccess { info ->
+                if (imagesOnly && !ChatImageAttachments.isPickedImageFile(info.mimeType, info.displayName)) {
+                    setStatus(act.getString(R.string.chat_attach_photo_only))
+                    return@onSuccess
+                }
                 val draft = DraftAttachment(
                     localId = UUID.randomUUID().toString(),
                     uriString = uri.toString(),
@@ -940,6 +1147,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         if (!ChatAttachmentDraftPolicy.canSendMessage(c, rawText, draftAttachments, sending)) return
         val text = rawText.trim()
         val attachmentIds = ChatAttachmentDraftPolicy.readyAttachmentIds(draftAttachments)
+        dismissAttachMenu()
         val req = ++sendReq; val gen = draftSessionGen; sending = true; syncChrome(c); setStatus(null)
         act.lifecycleScope.launch {
             runCatching {
@@ -1044,6 +1252,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
 
     private fun render(loading: Boolean = false, error: String? = null, preserveScroll: Boolean = false) {
         val priorScroll = scroll.scrollY.takeIf { preserveScroll && scroll.canScrollVertically(1) }
+        cancelThumbnailLoads()
         list.removeAllViews(); val c = ch ?: return
         val empty = when { loading && msgs.isEmpty() -> act.getString(R.string.chat_loading_messages_empty); error != null && msgs.isEmpty() -> error; msgs.isEmpty() -> when { !c.can(ChannelItem.HISTORY) -> act.getString(R.string.chat_no_history_empty); c.can(ChannelItem.SEND) -> act.getString(R.string.chat_empty_can_send); else -> act.getString(R.string.chat_empty) }; else -> null }
         if (empty != null) { list.addView(act.label(empty, 13f, C_MUTED).apply { setPadding(act.dp(6), act.dp(14), act.dp(6), act.dp(6)) }); if (error != null) list.addView(act.actionBtn(act.getString(R.string.common_retry), C_SURF) { load() }, LayoutParams(-2, -2).apply { topMargin = act.dp(8) }); return }
@@ -1172,17 +1381,320 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
             configureMessageLinks(this)
         })
         if (message.edited) group.addView(act.label(act.getString(R.string.chat_edited), 11f, C_MUTED))
+        val auth = token
+        val channelOrigin = ch?.origin
+        val expectedChannelId = ch?.id
+        val expectedGen = renderImageGen
         val downloadOrigin = runCatching {
-            TusAttachmentUploader.resolveOrigin(ch?.origin, BuildConfig.BASE_URL).toString()
+            TusAttachmentUploader.resolveOrigin(channelOrigin, BuildConfig.BASE_URL).toString()
         }.getOrDefault(BuildConfig.BASE_URL)
         message.attachments.forEach { file ->
-            group.addView(
-                act.actionBtn(act.getString(R.string.chat_download_attachment, file.originalName), C_SURF) {
-                    enqueueChatAttachment(act, downloadOrigin, file.filename, file.originalName)
+            val supportsInlineImage = ChatImageAttachments.isSupportedImageAttachment(
+                attachment = file,
+                sdkInt = android.os.Build.VERSION.SDK_INT,
+            ) && ChatImageAttachments.thumbnailCandidateUrls(
+                attachment = file,
+                channelOrigin = channelOrigin,
+                trustedSessionOrigin = BuildConfig.BASE_URL,
+            ).isNotEmpty()
+            if (supportsInlineImage) {
+                group.addView(
+                    buildImageAttachmentView(
+                        file = file,
+                        auth = auth,
+                        channelOrigin = channelOrigin,
+                        downloadOrigin = downloadOrigin,
+                        expectedChannelId = expectedChannelId,
+                        expectedGen = expectedGen,
+                    ),
+                    LayoutParams(-2, -2).apply { topMargin = act.dp(6) },
+                )
+            } else {
+                group.addView(
+                    buildNormalAttachmentButton(file, auth, downloadOrigin),
+                    LayoutParams(-2, -2).apply { topMargin = act.dp(4) },
+                )
+            }
+        }
+    }
+
+    private fun buildNormalAttachmentButton(
+        file: ChatAttachment,
+        auth: String?,
+        downloadOrigin: String,
+    ): View = act.actionBtn(act.getString(R.string.chat_download_attachment, file.originalName), C_SURF) {
+        enqueueChatAttachment(
+            context = act,
+            serverUrl = downloadOrigin,
+            filename = file.filename,
+            title = file.originalName,
+            authToken = auth,
+            trustedOrigin = BuildConfig.BASE_URL,
+        )
+    }
+
+    private fun buildImageAttachmentView(
+        file: ChatAttachment,
+        auth: String?,
+        channelOrigin: String?,
+        downloadOrigin: String,
+        expectedChannelId: String?,
+        expectedGen: Int,
+    ): View {
+        val availableWidth = (resources.displayMetrics.widthPixels - act.dp(96)).coerceAtLeast(act.dp(140))
+        val maxWidthPx = minOf(act.dp(240), availableWidth)
+        val maxHeightPx = act.dp(220)
+        val minWidthPx = act.dp(96).coerceAtMost(maxWidthPx)
+        val minHeightPx = act.dp(64).coerceAtMost(maxHeightPx)
+        val defaultWidthPx = act.dp(216).coerceAtMost(maxWidthPx)
+        val defaultHeightPx = act.dp(152).coerceAtMost(maxHeightPx)
+        val decodeMaxDim = maxOf(maxWidthPx, maxHeightPx).coerceIn(256, ChatImageAttachments.MAX_THUMBNAIL_DECODE_DIM)
+
+        val initialBounds = ChatImageAttachments.computeThumbnailBounds(
+            intrinsicWidth = file.width,
+            intrinsicHeight = file.height,
+            maxWidthPx = maxWidthPx,
+            maxHeightPx = maxHeightPx,
+            minWidthPx = minWidthPx,
+            minHeightPx = minHeightPx,
+            defaultWidthPx = defaultWidthPx,
+            defaultHeightPx = defaultHeightPx,
+        )
+
+        val wrapper = FrameLayout(act)
+        val imageView = ImageView(act).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            visibility = GONE
+        }
+        val loadingBox = LinearLayout(act).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(act.dp(10), act.dp(8), act.dp(10), act.dp(8))
+            addView(
+                ProgressBar(act).apply {
+                    isIndeterminate = true
+                    indeterminateTintList = android.content.res.ColorStateList.valueOf(C_LAVENDER)
                 },
-                LayoutParams(-2, -2).apply { topMargin = act.dp(4) },
+                LayoutParams(act.dp(16), act.dp(16)),
+            )
+            addView(
+                act.label(act.getString(R.string.chat_image_loading), 11.5f, C_MUTED).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    setPadding(act.dp(6), 0, 0, 0)
+                },
+                LayoutParams(-2, -2),
             )
         }
+
+        var loadedThumb: Bitmap? = BackspaceApi.getCachedChatThumbnail(file, channelOrigin, decodeMaxDim)
+        val thumbFrame = FrameLayout(act).apply {
+            background = act.box(0xFF14141D.toInt(), 10)
+            clipToOutline = true
+            isClickable = true
+            isFocusable = true
+            contentDescription = act.getString(R.string.chat_image_preview_desc, file.originalName)
+            accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(
+                    host: View,
+                    info: android.view.accessibility.AccessibilityNodeInfo,
+                ) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.className = Button::class.java.name
+                }
+            }
+            addView(imageView, FrameLayout.LayoutParams(-1, -1))
+            addView(loadingBox, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+            setOnClickListener {
+                openImagePreview(
+                    file = file,
+                    initialThumbnail = loadedThumb,
+                    auth = auth,
+                    channelOrigin = channelOrigin,
+                    downloadOrigin = downloadOrigin,
+                )
+            }
+        }
+
+        val sizeLabel = ChatAttachmentDraftPolicy.formatFileSize(file.size)
+        val infoCol = LinearLayout(act).apply {
+            orientation = VERTICAL
+            addView(
+                act.label(file.originalName, 12f, C_TEXT, true).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+                },
+                LayoutParams(-1, -2),
+            )
+            if (sizeLabel.isNotEmpty()) {
+                addView(
+                    act.label(sizeLabel, 10.5f, C_MUTED).apply {
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    },
+                    LayoutParams(-1, -2).apply { topMargin = act.dp(1) },
+                )
+            }
+        }
+
+        val downloadBtn = act.actionBtn(act.getString(R.string.chat_image_download), 0xFF2B2B3A.toInt()) {
+            enqueueChatAttachment(
+                context = act,
+                serverUrl = downloadOrigin,
+                filename = file.filename,
+                title = file.originalName,
+                authToken = auth,
+                trustedOrigin = BuildConfig.BASE_URL,
+            )
+        }.apply {
+            textSize = 11.5f
+            setTextColor(C_LAVENDER)
+            background = act.box(0xFF2B2B3A.toInt(), 8, 0xFF453C6B.toInt())
+            minWidth = act.dp(40)
+            minimumWidth = act.dp(40)
+            minHeight = act.dp(34)
+            minimumHeight = act.dp(34)
+            setPadding(act.dp(10), act.dp(5), act.dp(10), act.dp(5))
+            contentDescription = act.getString(R.string.chat_image_download_desc, file.originalName)
+        }
+
+        val footer = LinearLayout(act).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(infoCol, LayoutParams(0, -2, 1f).apply { marginEnd = act.dp(8) })
+            addView(downloadBtn, LayoutParams(-2, -2))
+        }
+
+        val card = LinearLayout(act).apply {
+            orientation = VERTICAL
+            background = act.box(0xFF1E1E2A.toInt(), 14, C_BORDER)
+            setPadding(act.dp(6), act.dp(6), act.dp(6), act.dp(6))
+            addView(thumbFrame, LayoutParams(initialBounds.widthPx, initialBounds.heightPx).apply { gravity = Gravity.CENTER_HORIZONTAL })
+            addView(footer, LayoutParams(maxOf(initialBounds.widthPx, act.dp(176)).coerceAtMost(maxWidthPx), -2).apply { topMargin = act.dp(6) })
+        }
+        wrapper.addView(card, FrameLayout.LayoutParams(-2, -2))
+
+        fun applyLoadedBitmap(bitmap: Bitmap) {
+            loadedThumb = bitmap
+            if (file.width == null || file.height == null) {
+                val refined = ChatImageAttachments.computeThumbnailBounds(
+                    intrinsicWidth = bitmap.width,
+                    intrinsicHeight = bitmap.height,
+                    maxWidthPx = maxWidthPx,
+                    maxHeightPx = maxHeightPx,
+                    minWidthPx = minWidthPx,
+                    minHeightPx = minHeightPx,
+                    defaultWidthPx = defaultWidthPx,
+                    defaultHeightPx = defaultHeightPx,
+                )
+                thumbFrame.layoutParams = LayoutParams(refined.widthPx, refined.heightPx).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                }
+                footer.layoutParams = LayoutParams(maxOf(refined.widthPx, act.dp(176)).coerceAtMost(maxWidthPx), -2).apply {
+                    topMargin = act.dp(6)
+                }
+            }
+            imageView.setImageBitmap(bitmap)
+            imageView.visibility = VISIBLE
+            loadingBox.visibility = GONE
+        }
+
+        val cached = loadedThumb
+        if (cached != null) {
+            applyLoadedBitmap(cached)
+        } else {
+            lateinit var job: kotlinx.coroutines.Job
+            job = act.lifecycleScope.launch {
+                try {
+                    val bitmap = try {
+                        BackspaceApi.loadChatAttachmentThumbnail(
+                            token = auth,
+                            attachment = file,
+                            channelOrigin = channelOrigin,
+                            maxDimension = decodeMaxDim,
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (expectedGen != renderImageGen ||
+                        visibility != VISIBLE ||
+                        ch?.id != expectedChannelId ||
+                        token != auth ||
+                        !wrapper.isAttachedToWindow
+                    ) {
+                        return@launch
+                    }
+                    if (bitmap != null) {
+                        applyLoadedBitmap(bitmap)
+                    } else {
+                        wrapper.removeAllViews()
+                        wrapper.addView(
+                            buildNormalAttachmentButton(file, auth, downloadOrigin),
+                            FrameLayout.LayoutParams(-2, -2),
+                        )
+                    }
+                } finally {
+                    thumbnailLoadJobs.remove(job)
+                }
+            }
+            thumbnailLoadJobs.add(job)
+            wrapper.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) = Unit
+                override fun onViewDetachedFromWindow(v: View) {
+                    job.cancel()
+                    thumbnailLoadJobs.remove(job)
+                }
+            })
+        }
+        return wrapper
+    }
+
+    private fun openImagePreview(
+        file: ChatAttachment,
+        initialThumbnail: Bitmap?,
+        auth: String?,
+        channelOrigin: String?,
+        downloadOrigin: String,
+    ) {
+        dismissImagePreview()
+        val fullMaxDim = maxOf(
+            resources.displayMetrics.widthPixels,
+            resources.displayMetrics.heightPixels,
+        ).coerceIn(1024, ChatImageAttachments.MAX_FULL_DECODE_DIM)
+        val initialBitmap = BackspaceApi.getCachedChatFullImage(file, channelOrigin, fullMaxDim) ?: initialThumbnail
+        lateinit var dialog: ChatImagePreviewDialog
+        dialog = ChatImagePreviewDialog(
+            context = act,
+            scope = act.lifecycleScope,
+            title = file.originalName,
+            sizeBytes = file.size,
+            initialThumbnail = initialBitmap,
+            loadFullImage = {
+                BackspaceApi.loadChatAttachmentFullImage(
+                    token = auth,
+                    attachment = file,
+                    channelOrigin = channelOrigin,
+                    maxDimension = fullMaxDim,
+                )
+            },
+            onDownload = {
+                enqueueChatAttachment(
+                    context = act,
+                    serverUrl = downloadOrigin,
+                    filename = file.filename,
+                    title = file.originalName,
+                    authToken = auth,
+                    trustedOrigin = BuildConfig.BASE_URL,
+                )
+            },
+            onDismissed = {
+                if (imagePreviewDialog === dialog) imagePreviewDialog = null
+            },
+        )
+        imagePreviewDialog = dialog
+        dialog.show()
     }
 
     private fun setStatus(m: String?) { status.text = m.orEmpty(); status.visibility = if (m.isNullOrBlank()) GONE else VISIBLE }

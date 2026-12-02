@@ -42,6 +42,9 @@ data class ChatAttachment(
     val id: String? = null,
     val size: Long = -1L,
     val mimetype: String? = null,
+    val thumbnailFilename: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
 )
 
 data class UploadedAttachment(
