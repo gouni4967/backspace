@@ -16,6 +16,132 @@ import java.util.Arrays
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
+ * Pure PCM16 channel-routing and conversion utilities shared between
+ * [ScreenAudioPlaybackCapturer] and unit tests so mono (Low preset) and stereo
+ * (Smooth/Original) internal audio always deliver channel-compatible PCM buffers
+ * to WebRTC's [AudioBufferCallback].
+ */
+internal object ScreenAudioPcmChannelRouter {
+    const val PCM16_BYTES_PER_SAMPLE = 2
+
+    fun normalizeChannelCount(channelCount: Int): Int =
+        if (channelCount >= 2) {
+            ScreenSharePolicy.SCREEN_SHARE_AUDIO_STEREO_CHANNELS
+        } else {
+            ScreenSharePolicy.SCREEN_SHARE_AUDIO_MONO_CHANNELS
+        }
+
+    fun channelMaskFor(channelCount: Int): Int =
+        if (normalizeChannelCount(channelCount) >= 2) {
+            AudioFormat.CHANNEL_IN_STEREO
+        } else {
+            AudioFormat.CHANNEL_IN_MONO
+        }
+
+    /**
+     * Ordered capture channel counts to try on [AudioRecord].
+     * Prefers the smaller of [preferredChannelCount] and [callbackChannelCount]
+     * (so Low mode captures mono directly when WebRTC expects mono, and never captures
+     * redundant channels), falling back to the alternate layout if an OEM HAL rejects it.
+     */
+    fun captureChannelCandidates(
+        preferredChannelCount: Int,
+        callbackChannelCount: Int,
+    ): List<Int> {
+        val preferred = normalizeChannelCount(preferredChannelCount)
+        val callback = normalizeChannelCount(callbackChannelCount)
+        val primary = minOf(preferred, callback)
+        val fallback = if (primary == ScreenSharePolicy.SCREEN_SHARE_AUDIO_MONO_CHANNELS) {
+            ScreenSharePolicy.SCREEN_SHARE_AUDIO_STEREO_CHANNELS
+        } else {
+            ScreenSharePolicy.SCREEN_SHARE_AUDIO_MONO_CHANNELS
+        }
+        return listOf(primary, fallback)
+    }
+
+    fun captureByteCount(
+        outputBytes: Int,
+        outputChannels: Int,
+        captureChannels: Int,
+    ): Int {
+        if (outputBytes <= 0) return 0
+        val outCh = normalizeChannelCount(outputChannels)
+        val capCh = normalizeChannelCount(captureChannels)
+        val outputFrameBytes = outCh * PCM16_BYTES_PER_SAMPLE
+        val frameCount = outputBytes / outputFrameBytes
+        return frameCount * capCh * PCM16_BYTES_PER_SAMPLE
+    }
+
+    fun convertPcm16Channels(
+        input: ByteArray,
+        inputBytes: Int,
+        inputChannels: Int,
+        output: ByteArray,
+        outputBytes: Int,
+        outputChannels: Int,
+    ): Int {
+        val safeOutBytes = outputBytes.coerceIn(0, output.size)
+        if (safeOutBytes == 0) return 0
+        val safeInBytes = inputBytes.coerceIn(0, input.size)
+        val inCh = normalizeChannelCount(inputChannels)
+        val outCh = normalizeChannelCount(outputChannels)
+        val inFrames = safeInBytes / (inCh * PCM16_BYTES_PER_SAMPLE)
+        val outFrames = safeOutBytes / (outCh * PCM16_BYTES_PER_SAMPLE)
+        val frames = minOf(inFrames, outFrames)
+        val writtenBytes = frames * outCh * PCM16_BYTES_PER_SAMPLE
+
+        when {
+            frames == 0 -> Unit
+            inCh == outCh -> {
+                System.arraycopy(input, 0, output, 0, writtenBytes)
+            }
+            inCh == 2 && outCh == 1 -> {
+                var inPos = 0
+                var outPos = 0
+                for (i in 0 until frames) {
+                    val left = readPcm16Le(input, inPos)
+                    val right = readPcm16Le(input, inPos + 2)
+                    writePcm16Le(output, outPos, (left + right) / 2)
+                    inPos += 4
+                    outPos += 2
+                }
+            }
+            inCh == 1 && outCh == 2 -> {
+                var inPos = 0
+                var outPos = 0
+                for (i in 0 until frames) {
+                    val lo = input[inPos]
+                    val hi = input[inPos + 1]
+                    output[outPos] = lo
+                    output[outPos + 1] = hi
+                    output[outPos + 2] = lo
+                    output[outPos + 3] = hi
+                    inPos += 2
+                    outPos += 4
+                }
+            }
+        }
+
+        if (writtenBytes < safeOutBytes) {
+            Arrays.fill(output, writtenBytes, safeOutBytes, 0.toByte())
+        }
+        return writtenBytes
+    }
+
+    internal fun readPcm16Le(src: ByteArray, offset: Int): Int {
+        val lo = src[offset].toInt() and 0xFF
+        val hi = src[offset + 1].toInt()
+        return (hi shl 8) or lo
+    }
+
+    internal fun writePcm16Le(dst: ByteArray, offset: Int, sample: Int) {
+        val clamped = sample.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+        dst[offset] = (clamped and 0xFF).toByte()
+        dst[offset + 1] = ((clamped ushr 8) and 0xFF).toByte()
+    }
+}
+
+/**
  * Android 10+ (API 29+) internal playback audio capturer feeding a dedicated
  * LiveKit [io.livekit.android.room.Room] whose [livekit.org.webrtc.audio.JavaAudioDeviceModule]
  * has hardware microphone capture disabled (`setAudioRecordEnabled(false)`).
@@ -26,6 +152,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 @RequiresApi(Build.VERSION_CODES.Q)
 internal class ScreenAudioPlaybackCapturer(
     private val mediaProjection: MediaProjection,
+    private val preferredChannelCount: Int = ScreenSharePolicy.SCREEN_SHARE_AUDIO_STEREO_CHANNELS,
     private val excludeUid: Int = Process.myUid(),
     private val onCaptureError: ((String) -> Unit)? = null,
 ) : AudioBufferCallback {
@@ -38,9 +165,11 @@ internal class ScreenAudioPlaybackCapturer(
     private var audioRecord: AudioRecord? = null
     private var pendingReleaseRecord: AudioRecord? = null
     private var configuredSampleRate = 0
-    private var configuredChannelCount = 0
+    private var configuredCallbackChannelCount = 0
+    private var configuredCaptureChannelCount = 0
     private var configuredAudioFormat = 0
     private var scratchBuffer = ByteArray(0)
+    private var outputBuffer = ByteArray(0)
     private val audioTimestamp = AudioTimestamp()
 
     override fun onBuffer(
@@ -51,39 +180,66 @@ internal class ScreenAudioPlaybackCapturer(
         bytesRead: Int,
         captureTimeNs: Long,
     ): Long {
-        val targetBytes = buffer.capacity()
-        if (targetBytes <= 0) {
+        val outputBytes = buffer.capacity()
+        if (outputBytes <= 0) {
             paceIdleFrame()
             return System.nanoTime()
         }
 
-        val record = acquireRecordForRead(sampleRate, channelCount, audioFormat, targetBytes)
-        if (record == null) {
-            writeSilence(buffer, targetBytes)
+        val safeOutputChannels = ScreenAudioPcmChannelRouter.normalizeChannelCount(channelCount)
+        val acquired = acquireRecordForRead(sampleRate, safeOutputChannels, audioFormat, outputBytes)
+        if (acquired == null) {
+            writeSilence(buffer, outputBytes)
+            paceIdleFrame()
+            return System.nanoTime()
+        }
+        val (record, captureChannels) = acquired
+        val captureBytes = ScreenAudioPcmChannelRouter.captureByteCount(
+            outputBytes = outputBytes,
+            outputChannels = safeOutputChannels,
+            captureChannels = captureChannels,
+        )
+        if (captureBytes <= 0) {
+            finishRead(record)
+            writeSilence(buffer, outputBytes)
             paceIdleFrame()
             return System.nanoTime()
         }
 
-        val localScratch = ensureScratchBuffer(targetBytes)
+        val localScratch = ensureScratchBuffer(captureBytes)
         var readResult = 0
         var resolvedTimestampNs = 0L
         var fatalError: String? = null
 
         try {
-            readResult = record.read(localScratch, 0, targetBytes, AudioRecord.READ_BLOCKING)
+            readResult = record.read(localScratch, 0, captureBytes, AudioRecord.READ_BLOCKING)
             if (readResult > 0) {
-                if (readResult < targetBytes) {
-                    Arrays.fill(localScratch, readResult, targetBytes, 0.toByte())
+                if (readResult < captureBytes) {
+                    Arrays.fill(localScratch, readResult, captureBytes, 0.toByte())
                 }
-                buffer.clear()
-                buffer.put(localScratch, 0, targetBytes)
+                if (captureChannels == safeOutputChannels && captureBytes == outputBytes) {
+                    buffer.clear()
+                    buffer.put(localScratch, 0, outputBytes)
+                } else {
+                    val converted = ensureOutputBuffer(outputBytes)
+                    ScreenAudioPcmChannelRouter.convertPcm16Channels(
+                        input = localScratch,
+                        inputBytes = captureBytes,
+                        inputChannels = captureChannels,
+                        output = converted,
+                        outputBytes = outputBytes,
+                        outputChannels = safeOutputChannels,
+                    )
+                    buffer.clear()
+                    buffer.put(converted, 0, outputBytes)
+                }
                 if (record.getTimestamp(audioTimestamp, AudioTimestamp.TIMEBASE_MONOTONIC) == AudioRecord.SUCCESS &&
                     audioTimestamp.nanoTime > 0L
                 ) {
                     resolvedTimestampNs = audioTimestamp.nanoTime
                 }
             } else {
-                writeSilence(buffer, targetBytes)
+                writeSilence(buffer, outputBytes)
                 if (readResult == AudioRecord.ERROR_INVALID_OPERATION ||
                     readResult == AudioRecord.ERROR_DEAD_OBJECT
                 ) {
@@ -91,7 +247,7 @@ internal class ScreenAudioPlaybackCapturer(
                 }
             }
         } catch (t: Throwable) {
-            writeSilence(buffer, targetBytes)
+            writeSilence(buffer, outputBytes)
             fatalError = t.message?.takeIf { it.isNotBlank() } ?: t::class.java.simpleName
         } finally {
             finishRead(record)
@@ -116,7 +272,8 @@ internal class ScreenAudioPlaybackCapturer(
             toStop = audioRecord
             audioRecord = null
             configuredSampleRate = 0
-            configuredChannelCount = 0
+            configuredCallbackChannelCount = 0
+            configuredCaptureChannelCount = 0
             configuredAudioFormat = 0
             if (toStop != null) {
                 if (reading) {
@@ -141,42 +298,68 @@ internal class ScreenAudioPlaybackCapturer(
 
     private fun acquireRecordForRead(
         sampleRate: Int,
-        channelCount: Int,
+        callbackChannelCount: Int,
         audioFormat: Int,
-        frameBytes: Int,
-    ): AudioRecord? {
+        outputBytes: Int,
+    ): Pair<AudioRecord, Int>? {
         var oldToRelease: AudioRecord? = null
         var creationError: String? = null
-        val selected: AudioRecord? = synchronized(lock) {
+        val selected: Pair<AudioRecord, Int>? = synchronized(lock) {
             if (stopped) return null
             val existing = audioRecord
             if (existing != null &&
                 configuredSampleRate == sampleRate &&
-                configuredChannelCount == channelCount &&
+                configuredCallbackChannelCount == callbackChannelCount &&
                 configuredAudioFormat == audioFormat
             ) {
                 reading = true
-                return existing
+                return existing to configuredCaptureChannelCount
             }
             oldToRelease = existing
             audioRecord = null
             configuredSampleRate = 0
-            configuredChannelCount = 0
+            configuredCallbackChannelCount = 0
+            configuredCaptureChannelCount = 0
             configuredAudioFormat = 0
 
-            val created = try {
-                createAndStartAudioRecord(sampleRate, channelCount, audioFormat, frameBytes)
-            } catch (t: Throwable) {
-                creationError = t.message?.takeIf { it.isNotBlank() } ?: t::class.java.simpleName
-                stopped = true
-                null
+            val candidates = ScreenAudioPcmChannelRouter.captureChannelCandidates(
+                preferredChannelCount = preferredChannelCount,
+                callbackChannelCount = callbackChannelCount,
+            )
+            var created: Pair<AudioRecord, Int>? = null
+            var lastError: Throwable? = null
+            for (captureCh in candidates) {
+                val captureFrameBytes = ScreenAudioPcmChannelRouter.captureByteCount(
+                    outputBytes = outputBytes,
+                    outputChannels = callbackChannelCount,
+                    captureChannels = captureCh,
+                )
+                if (captureFrameBytes <= 0) continue
+                try {
+                    val rec = createAndStartAudioRecord(
+                        sampleRate = sampleRate,
+                        channelCount = captureCh,
+                        audioFormat = audioFormat,
+                        frameBytes = captureFrameBytes,
+                    )
+                    created = rec to captureCh
+                    break
+                } catch (t: Throwable) {
+                    lastError = t
+                }
             }
             if (created != null) {
-                audioRecord = created
+                audioRecord = created.first
                 configuredSampleRate = sampleRate
-                configuredChannelCount = channelCount
+                configuredCallbackChannelCount = callbackChannelCount
+                configuredCaptureChannelCount = created.second
                 configuredAudioFormat = audioFormat
                 reading = true
+            } else {
+                creationError = lastError?.message?.takeIf { it.isNotBlank() }
+                    ?: lastError?.javaClass?.simpleName
+                    ?: "AudioRecord failed to initialize for AudioPlaybackCapture"
+                stopped = true
             }
             created
         }
@@ -218,11 +401,7 @@ internal class ScreenAudioPlaybackCapturer(
         } else {
             AudioFormat.ENCODING_PCM_16BIT
         }
-        val channelMask = if (channelCount >= 2) {
-            AudioFormat.CHANNEL_IN_STEREO
-        } else {
-            AudioFormat.CHANNEL_IN_MONO
-        }
+        val channelMask = ScreenAudioPcmChannelRouter.channelMaskFor(channelCount)
         val captureConfig = AudioPlaybackCaptureConfiguration.Builder(mediaProjection)
             .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
             .addMatchingUsage(AudioAttributes.USAGE_GAME)
@@ -272,6 +451,13 @@ internal class ScreenAudioPlaybackCapturer(
             scratchBuffer = ByteArray(size)
         }
         return scratchBuffer
+    }
+
+    private fun ensureOutputBuffer(size: Int): ByteArray {
+        if (outputBuffer.size < size) {
+            outputBuffer = ByteArray(size)
+        }
+        return outputBuffer
     }
 
     private fun writeSilence(buffer: ByteBuffer, targetBytes: Int) {

@@ -16,7 +16,6 @@ import io.livekit.android.audio.NoAudioHandler
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.room.Room
-import io.livekit.android.room.participant.AudioTrackPublishOptions
 import io.livekit.android.room.track.LocalAudioTrack
 import io.livekit.android.room.track.LocalAudioTrackOptions
 import io.livekit.android.room.track.Track
@@ -72,6 +71,7 @@ internal class ScreenShareAudioPublisher(
         channelId: String,
         primaryIdentity: String?,
         mediaProjection: MediaProjection,
+        qualityPreset: ScreenShareQualityPreset = ScreenShareQualityPreset.DEFAULT,
         onUnexpectedStop: (reason: String?, isPermissionRevoked: Boolean) -> Unit,
     ): String {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -100,6 +100,9 @@ internal class ScreenShareAudioPublisher(
             "Server did not issue a dedicated screen_share_audio publisher token",
         )
 
+        val audioProfile = ScreenSharePolicy.audioProfileFor(qualityPreset)
+        val publishOptions = ScreenSharePolicy.audioPublishOptionsFor(qualityPreset)
+
         val dedicatedRoom = LiveKit.create(
             appContext = appContext,
             options = RoomOptions(
@@ -118,9 +121,9 @@ internal class ScreenShareAudioPublisher(
                     javaAudioDeviceModuleCustomizer = { builder ->
                         builder.setUseHardwareAcousticEchoCanceler(false)
                         builder.setUseHardwareNoiseSuppressor(false)
-                        builder.setUseStereoInput(true)
+                        builder.setUseStereoInput(audioProfile.useStereoInput)
                         builder.setUseStereoOutput(false)
-                        builder.setInputSampleRate(CAPTURE_SAMPLE_RATE_HZ)
+                        builder.setInputSampleRate(audioProfile.sampleRateHz)
                     },
                 ),
             ),
@@ -164,6 +167,7 @@ internal class ScreenShareAudioPublisher(
 
             val capturer = ScreenAudioPlaybackCapturer(
                 mediaProjection = mediaProjection,
+                preferredChannelCount = audioProfile.channelCount,
                 onCaptureError = { errorDetail ->
                     if (!stopped.get()) {
                         onUnexpectedStop(errorDetail, false)
@@ -187,13 +191,7 @@ internal class ScreenShareAudioPublisher(
 
             dedicatedRoom.localParticipant.publishAudioTrack(
                 track = track,
-                options = AudioTrackPublishOptions(
-                    name = "screen_share_audio",
-                    audioBitrate = ScreenSharePolicy.SCREEN_SHARE_AUDIO_BITRATE_BPS,
-                    dtx = false,
-                    red = true,
-                    source = Track.Source.SCREEN_SHARE_AUDIO,
-                ),
+                options = publishOptions,
             )
 
             if (stopped.get()) {
@@ -275,9 +273,5 @@ internal class ScreenShareAudioPublisher(
             runCatching { lkRoom.disconnect() }
             runCatching { lkRoom.release() }
         }
-    }
-
-    companion object {
-        private const val CAPTURE_SAMPLE_RATE_HZ = 48_000
     }
 }

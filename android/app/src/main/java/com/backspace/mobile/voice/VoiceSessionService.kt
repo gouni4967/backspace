@@ -1455,6 +1455,7 @@ class VoiceSessionService : Service() {
                         sessionId = sessionId,
                         shareGen = gen,
                         capturer = capturer,
+                        qualityPreset = qualityPreset,
                     )
                 }
             } catch (ce: CancellationException) {
@@ -1526,6 +1527,7 @@ class VoiceSessionService : Service() {
             sessionId = sessionId,
             shareGen = localScreenShareGeneration,
             capturer = capturer,
+            qualityPreset = localScreenSharePreset,
         )
     }
 
@@ -1534,6 +1536,7 @@ class VoiceSessionService : Service() {
         sessionId: Long,
         shareGen: Long,
         capturer: RateLimitedScreenCapturer,
+        qualityPreset: ScreenShareQualityPreset,
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val token = activeToken
@@ -1580,6 +1583,7 @@ class VoiceSessionService : Service() {
                     channelId = channelId,
                     primaryIdentity = lkRoom.localParticipant.identity?.value,
                     mediaProjection = projection,
+                    qualityPreset = qualityPreset,
                     onUnexpectedStop = { reason, isPermissionRevoked ->
                         serviceScope.launch {
                             if (localScreenShareAudioGeneration == audioGen &&

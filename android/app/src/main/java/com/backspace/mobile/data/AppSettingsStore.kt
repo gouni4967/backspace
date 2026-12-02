@@ -1,6 +1,7 @@
 package com.backspace.mobile.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.os.LocaleList
 import com.backspace.mobile.voice.ScreenShareQualityPreset
@@ -23,8 +24,12 @@ data class AppSettings(
     val screenShareQualityPreset: String = AppSettingsStore.DEFAULT_SCREEN_SHARE_QUALITY_PRESET,
 )
 
-class AppSettingsStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+class AppSettingsStore internal constructor(
+    private val prefs: SharedPreferences,
+) {
+    constructor(context: Context) : this(
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+    )
 
     fun load(): AppSettings = AppSettings(
         language = normalizeLanguage(prefs.getString(KEY_LANGUAGE, DEFAULT_LANGUAGE)),
@@ -40,12 +45,28 @@ class AppSettingsStore(context: Context) {
         cameraDeviceId = normalizeCameraDeviceId(prefs.getString(KEY_CAMERA_DEVICE_ID, null)),
         pipEnabled = prefs.getBoolean(KEY_PIP_ENABLED, true),
         screenShareQualityPreset = normalizeScreenShareQualityPreset(
-            prefs.getString(KEY_SCREEN_SHARE_QUALITY_PRESET, DEFAULT_SCREEN_SHARE_QUALITY_PRESET)
+            prefs.getString(KEY_SCREEN_SHARE_QUALITY_PRESET, null),
         ),
     )
 
+    fun hasExplicitScreenShareQualityPreset(): Boolean =
+        ScreenShareQualityPreset.fromStorageValueOrNull(
+            prefs.getString(KEY_SCREEN_SHARE_QUALITY_PRESET, null),
+        ) != null
+
+    fun saveScreenShareQualityPreset(preset: ScreenShareQualityPreset): AppSettings {
+        prefs.edit()
+            .putString(KEY_SCREEN_SHARE_QUALITY_PRESET, preset.storageValue)
+            .apply()
+        return load()
+    }
+
     fun update(transform: (AppSettings) -> AppSettings): AppSettings {
-        val raw = transform(load())
+        val current = load()
+        val hasStoredPreset = hasExplicitScreenShareQualityPreset()
+        val raw = transform(current)
+        val normalizedPreset = normalizeScreenShareQualityPreset(raw.screenShareQualityPreset)
+        val presetChanged = normalizedPreset != current.screenShareQualityPreset
         val next = raw.copy(
             language = normalizeLanguage(raw.language),
             interfaceScalePercent = normalizeInterfaceScale(raw.interfaceScalePercent),
@@ -54,9 +75,9 @@ class AppSettingsStore(context: Context) {
             outputRoute = normalizeOutputRoute(raw.outputRoute),
             soundEffectVolumePercent = normalizeVolume(raw.soundEffectVolumePercent),
             cameraDeviceId = normalizeCameraDeviceId(raw.cameraDeviceId),
-            screenShareQualityPreset = normalizeScreenShareQualityPreset(raw.screenShareQualityPreset),
+            screenShareQualityPreset = normalizedPreset,
         )
-        prefs.edit()
+        val editor = prefs.edit()
             .putString(KEY_LANGUAGE, next.language)
             .putInt(KEY_INTERFACE_SCALE, next.interfaceScalePercent)
             .putInt(KEY_INPUT_VOLUME, next.inputVolumePercent)
@@ -69,8 +90,10 @@ class AppSettingsStore(context: Context) {
             .putBoolean(KEY_MESSAGE_SOUND_ALL_CHANNELS, next.messageSoundAllChannels)
             .putString(KEY_CAMERA_DEVICE_ID, next.cameraDeviceId)
             .putBoolean(KEY_PIP_ENABLED, next.pipEnabled)
-            .putString(KEY_SCREEN_SHARE_QUALITY_PRESET, next.screenShareQualityPreset)
-            .apply()
+        if (hasStoredPreset || presetChanged) {
+            editor.putString(KEY_SCREEN_SHARE_QUALITY_PRESET, next.screenShareQualityPreset)
+        }
+        editor.apply()
         return next
     }
 
@@ -88,9 +111,9 @@ class AppSettingsStore(context: Context) {
         private const val KEY_MESSAGE_SOUND_ALL_CHANNELS = "message_sound_all_channels"
         private const val KEY_CAMERA_DEVICE_ID = "video_camera_device_id"
         private const val KEY_PIP_ENABLED = "video_pip_enabled"
-        private const val KEY_SCREEN_SHARE_QUALITY_PRESET = "screen_share_quality_preset"
+        internal const val KEY_SCREEN_SHARE_QUALITY_PRESET = "screen_share_quality_preset"
 
-        const val DEFAULT_SCREEN_SHARE_QUALITY_PRESET = "smooth"
+        const val DEFAULT_SCREEN_SHARE_QUALITY_PRESET = "low"
 
         const val LANG_KO = "ko"
         const val LANG_EN = "en"

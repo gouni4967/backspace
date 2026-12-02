@@ -426,10 +426,13 @@
     <string name="screen_share_confirm_start">Continue</string>
     <string name="screen_share_quality_title">Screen share quality</string>
     <string name="screen_share_quality_hint">Choose before starting. To switch quality later, stop and start screen sharing again.</string>
-    <string name="screen_share_quality_smooth_title">Smooth (Default)</string>
+    <string name="screen_share_quality_low_title">Low bandwidth (Default)</string>
+    <string name="screen_share_quality_low_desc">Up to 640px · 20fps · max 500 kbps · favors framerate · mono 40 kbps internal audio</string>
+    <string name="screen_share_quality_smooth_title">Smooth</string>
     <string name="screen_share_quality_smooth_desc">Up to 960px · 24fps · max 1 Mbps · favors smooth framerate under congestion</string>
     <string name="screen_share_quality_original_title">Original</string>
     <string name="screen_share_quality_original_desc">Up to 1280px · 30fps · max 2.5 Mbps · favors resolution clarity</string>
+    <string name="screen_share_active_preset_low">Quality: Low bandwidth (up to 640px · 20fps · 500 kbps · mono audio)</string>
     <string name="screen_share_active_preset_smooth">Quality: Smooth (up to 960px · 24fps · 1 Mbps)</string>
     <string name="screen_share_active_preset_original">Quality: Original (up to 1280px · 30fps · 2.5 Mbps)</string>
     <string name="screen_share_audio_limit_title">Internal Device Audio Notice</string>

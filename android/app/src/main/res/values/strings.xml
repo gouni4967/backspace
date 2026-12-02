@@ -426,10 +426,13 @@
     <string name="screen_share_confirm_start">계속하기</string>
     <string name="screen_share_quality_title">화면 공유 화질</string>
     <string name="screen_share_quality_hint">공유를 시작하기 전에 선택할 수 있습니다. 진행 중 화질을 바꾸려면 공유를 중지한 뒤 다시 시작하세요.</string>
-    <string name="screen_share_quality_smooth_title">부드러움 (기본)</string>
+    <string name="screen_share_quality_low_title">저대역폭 (기본)</string>
+    <string name="screen_share_quality_low_desc">최대 640px · 20fps · 최대 500 kbps · 프레임 유지 우선 · 내부 오디오 모노 40 kbps</string>
+    <string name="screen_share_quality_smooth_title">부드러움</string>
     <string name="screen_share_quality_smooth_desc">최대 960px · 24fps · 최대 1 Mbps · 혼잡 시 프레임 유지 우선</string>
     <string name="screen_share_quality_original_title">원본</string>
     <string name="screen_share_quality_original_desc">최대 1280px · 30fps · 최대 2.5 Mbps · 해상도 유지 우선</string>
+    <string name="screen_share_active_preset_low">화질: 저대역폭 (최대 640px · 20fps · 500 kbps · 모노 오디오)</string>
     <string name="screen_share_active_preset_smooth">화질: 부드러움 (최대 960px · 24fps · 1 Mbps)</string>
     <string name="screen_share_active_preset_original">화질: 원본 (최대 1280px · 30fps · 2.5 Mbps)</string>
     <string name="screen_share_audio_limit_title">기기 내부 오디오 공유 안내</string>

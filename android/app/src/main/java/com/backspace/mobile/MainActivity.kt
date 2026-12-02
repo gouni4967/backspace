@@ -1573,7 +1573,7 @@ class MainActivity : AppCompatActivity() {
             ).show()
             return
         }
-        AppSettingsStore(this).update { it.copy(screenShareQualityPreset = qualityPreset.storageValue) }
+        AppSettingsStore(this).saveScreenShareQualityPreset(qualityPreset)
         pendingScreenShareSessionId = currentState.sessionId
         pendingScreenShareIncludeAudio = includeDeviceAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
         pendingScreenSharePreset = qualityPreset

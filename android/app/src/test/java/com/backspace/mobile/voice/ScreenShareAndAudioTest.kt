@@ -1,10 +1,14 @@
 package com.backspace.mobile.voice
 
+import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
+import android.media.AudioFormat
+import com.backspace.mobile.data.AppSettings
 import com.backspace.mobile.data.AppSettingsStore
 import com.backspace.mobile.data.ChannelItem
 import io.livekit.android.room.track.Track
 import livekit.org.webrtc.RtpParameters
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -15,6 +19,129 @@ import java.nio.charset.StandardCharsets
 import java.util.Base64
 
 class ScreenShareAndAudioTest {
+
+    private class FakeSharedPreferences(
+        initial: Map<String, Any?> = emptyMap(),
+    ) : SharedPreferences {
+        private val data = LinkedHashMap<String, Any?>(initial)
+
+        override fun getAll(): MutableMap<String, *> = LinkedHashMap(data)
+
+        override fun getString(key: String?, defValue: String?): String? =
+            if (key != null && data.containsKey(key)) data[key] as? String else defValue
+
+        @Suppress("UNCHECKED_CAST")
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+            if (key != null && data.containsKey(key)) data[key] as? MutableSet<String> else defValues
+
+        override fun getInt(key: String?, defValue: Int): Int =
+            if (key != null && data.containsKey(key)) (data[key] as? Int) ?: defValue else defValue
+
+        override fun getLong(key: String?, defValue: Long): Long =
+            if (key != null && data.containsKey(key)) (data[key] as? Long) ?: defValue else defValue
+
+        override fun getFloat(key: String?, defValue: Float): Float =
+            if (key != null && data.containsKey(key)) (data[key] as? Float) ?: defValue else defValue
+
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean =
+            if (key != null && data.containsKey(key)) (data[key] as? Boolean) ?: defValue else defValue
+
+        override fun contains(key: String?): Boolean = key != null && data.containsKey(key)
+
+        override fun edit(): SharedPreferences.Editor = FakeEditor()
+
+        override fun registerOnSharedPreferenceChangeListener(
+            listener: SharedPreferences.OnSharedPreferenceChangeListener?,
+        ) = Unit
+
+        override fun unregisterOnSharedPreferenceChangeListener(
+            listener: SharedPreferences.OnSharedPreferenceChangeListener?,
+        ) = Unit
+
+        private inner class FakeEditor : SharedPreferences.Editor {
+            private val pending = LinkedHashMap<String, Any?>()
+            private val removals = LinkedHashSet<String>()
+            private var clearAll = false
+
+            override fun putString(key: String?, value: String?): SharedPreferences.Editor {
+                if (key != null) {
+                    if (value == null) removals.add(key) else {
+                        removals.remove(key)
+                        pending[key] = value
+                    }
+                }
+                return this
+            }
+
+            override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor {
+                if (key != null) {
+                    if (values == null) removals.add(key) else {
+                        removals.remove(key)
+                        pending[key] = LinkedHashSet(values)
+                    }
+                }
+                return this
+            }
+
+            override fun putInt(key: String?, value: Int): SharedPreferences.Editor {
+                if (key != null) {
+                    removals.remove(key)
+                    pending[key] = value
+                }
+                return this
+            }
+
+            override fun putLong(key: String?, value: Long): SharedPreferences.Editor {
+                if (key != null) {
+                    removals.remove(key)
+                    pending[key] = value
+                }
+                return this
+            }
+
+            override fun putFloat(key: String?, value: Float): SharedPreferences.Editor {
+                if (key != null) {
+                    removals.remove(key)
+                    pending[key] = value
+                }
+                return this
+            }
+
+            override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor {
+                if (key != null) {
+                    removals.remove(key)
+                    pending[key] = value
+                }
+                return this
+            }
+
+            override fun remove(key: String?): SharedPreferences.Editor {
+                if (key != null) {
+                    pending.remove(key)
+                    removals.add(key)
+                }
+                return this
+            }
+
+            override fun clear(): SharedPreferences.Editor {
+                clearAll = true
+                pending.clear()
+                removals.clear()
+                return this
+            }
+
+            override fun commit(): Boolean {
+                apply()
+                return true
+            }
+
+            override fun apply() {
+                if (clearAll) data.clear()
+                removals.forEach { data.remove(it) }
+                data.putAll(pending)
+            }
+        }
+    }
 
     private fun fakeJwt(payloadJson: String): String {
         val header = Base64.getUrlEncoder().withoutPadding()
@@ -57,14 +184,29 @@ class ScreenShareAndAudioTest {
 
     @Test
     fun computeCaptureDimensions_scalesPortraitAndLandscapeToEvenDimensions() {
-        // Default smooth preset (~960px long edge)
-        val (pw, ph) = ScreenSharePolicy.computeCaptureDimensions(1080, 2400)
+        // Default Low bandwidth preset (640px long edge)
+        val (lowPw, lowPh) = ScreenSharePolicy.computeCaptureDimensions(1080, 2400)
+        assertEquals(288, lowPw)
+        assertEquals(640, lowPh)
+        assertEquals(0, lowPw % 2)
+        assertEquals(0, lowPh % 2)
+
+        // Rotation preserves aspect ratio symmetrically in Low mode
+        val (lowRotW, lowRotH) = ScreenSharePolicy.computeCaptureDimensions(2400, 1080, ScreenShareQualityPreset.LOW)
+        assertEquals(640, lowRotW)
+        assertEquals(288, lowRotH)
+
+        val (lowLw, lowLh) = ScreenSharePolicy.computeCaptureDimensions(2560, 1440, ScreenShareQualityPreset.LOW)
+        assertEquals(640, lowLw)
+        assertEquals(360, lowLh)
+
+        // Smooth preset retains 960px long edge
+        val (pw, ph) = ScreenSharePolicy.computeCaptureDimensions(1080, 2400, ScreenShareQualityPreset.SMOOTH)
         assertEquals(432, pw)
         assertEquals(960, ph)
         assertEquals(0, pw % 2)
         assertEquals(0, ph % 2)
 
-        // Rotation preserves aspect ratio symmetrically
         val (rotW, rotH) = ScreenSharePolicy.computeCaptureDimensions(2400, 1080, ScreenShareQualityPreset.SMOOTH)
         assertEquals(960, rotW)
         assertEquals(432, rotH)
@@ -95,8 +237,22 @@ class ScreenShareAndAudioTest {
 
     @Test
     fun screenShareQualityPresets_defaultsLimitsAndStorageNormalization() {
-        assertEquals(ScreenShareQualityPreset.SMOOTH, ScreenShareQualityPreset.DEFAULT)
-        assertEquals(ScreenShareQualityPreset.SMOOTH, ScreenSharePolicy.DEFAULT_QUALITY_PRESET)
+        assertEquals(ScreenShareQualityPreset.LOW, ScreenShareQualityPreset.DEFAULT)
+        assertEquals(ScreenShareQualityPreset.LOW, ScreenSharePolicy.DEFAULT_QUALITY_PRESET)
+        assertEquals("low", AppSettingsStore.DEFAULT_SCREEN_SHARE_QUALITY_PRESET)
+        assertEquals("low", AppSettings().screenShareQualityPreset)
+
+        assertEquals(640, ScreenShareQualityPreset.LOW.maxLongSidePx)
+        assertEquals(20, ScreenShareQualityPreset.LOW.maxFps)
+        assertEquals(500_000, ScreenShareQualityPreset.LOW.maxBitrateBps)
+        assertEquals(
+            RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE,
+            ScreenShareQualityPreset.LOW.degradationPreference,
+        )
+        assertEquals(48_000, ScreenShareQualityPreset.LOW.audioSampleRateHz)
+        assertEquals(1, ScreenShareQualityPreset.LOW.audioChannelCount)
+        assertEquals(40_000, ScreenShareQualityPreset.LOW.audioBitrateBps)
+        assertFalse(ScreenShareQualityPreset.LOW.audioProfile.useStereoInput)
 
         assertEquals(960, ScreenShareQualityPreset.SMOOTH.maxLongSidePx)
         assertEquals(24, ScreenShareQualityPreset.SMOOTH.maxFps)
@@ -105,6 +261,10 @@ class ScreenShareAndAudioTest {
             RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE,
             ScreenShareQualityPreset.SMOOTH.degradationPreference,
         )
+        assertEquals(48_000, ScreenShareQualityPreset.SMOOTH.audioSampleRateHz)
+        assertEquals(2, ScreenShareQualityPreset.SMOOTH.audioChannelCount)
+        assertEquals(96_000, ScreenShareQualityPreset.SMOOTH.audioBitrateBps)
+        assertTrue(ScreenShareQualityPreset.SMOOTH.audioProfile.useStereoInput)
 
         assertEquals(1280, ScreenShareQualityPreset.ORIGINAL.maxLongSidePx)
         assertEquals(30, ScreenShareQualityPreset.ORIGINAL.maxFps)
@@ -113,21 +273,115 @@ class ScreenShareAndAudioTest {
             RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION,
             ScreenShareQualityPreset.ORIGINAL.degradationPreference,
         )
+        assertEquals(48_000, ScreenShareQualityPreset.ORIGINAL.audioSampleRateHz)
+        assertEquals(2, ScreenShareQualityPreset.ORIGINAL.audioChannelCount)
+        assertEquals(96_000, ScreenShareQualityPreset.ORIGINAL.audioBitrateBps)
+        assertTrue(ScreenShareQualityPreset.ORIGINAL.audioProfile.useStereoInput)
 
-        assertEquals(ScreenShareQualityPreset.SMOOTH, ScreenShareQualityPreset.fromStorageValue(null))
-        assertEquals(ScreenShareQualityPreset.SMOOTH, ScreenShareQualityPreset.fromStorageValue(""))
-        assertEquals(ScreenShareQualityPreset.SMOOTH, ScreenShareQualityPreset.fromStorageValue("unknown"))
+        assertNull(ScreenShareQualityPreset.fromStorageValueOrNull(null))
+        assertNull(ScreenShareQualityPreset.fromStorageValueOrNull(""))
+        assertNull(ScreenShareQualityPreset.fromStorageValueOrNull("unknown"))
+        assertEquals(ScreenShareQualityPreset.LOW, ScreenShareQualityPreset.fromStorageValueOrNull("low"))
+        assertEquals(ScreenShareQualityPreset.SMOOTH, ScreenShareQualityPreset.fromStorageValueOrNull("smooth"))
+        assertEquals(ScreenShareQualityPreset.ORIGINAL, ScreenShareQualityPreset.fromStorageValueOrNull(" ORIGINAL "))
+
+        assertEquals(ScreenShareQualityPreset.LOW, ScreenShareQualityPreset.fromStorageValue(null))
+        assertEquals(ScreenShareQualityPreset.LOW, ScreenShareQualityPreset.fromStorageValue(""))
+        assertEquals(ScreenShareQualityPreset.LOW, ScreenShareQualityPreset.fromStorageValue("unknown"))
+        assertEquals(ScreenShareQualityPreset.LOW, ScreenShareQualityPreset.fromStorageValue("low"))
         assertEquals(ScreenShareQualityPreset.SMOOTH, ScreenShareQualityPreset.fromStorageValue("smooth"))
         assertEquals(ScreenShareQualityPreset.ORIGINAL, ScreenShareQualityPreset.fromStorageValue("original"))
         assertEquals(ScreenShareQualityPreset.ORIGINAL, ScreenShareQualityPreset.fromStorageValue(" ORIGINAL "))
 
-        assertEquals("smooth", AppSettingsStore.normalizeScreenShareQualityPreset(null))
-        assertEquals("smooth", AppSettingsStore.normalizeScreenShareQualityPreset("invalid"))
+        assertEquals("low", AppSettingsStore.normalizeScreenShareQualityPreset(null))
+        assertEquals("low", AppSettingsStore.normalizeScreenShareQualityPreset("invalid"))
+        assertEquals("low", AppSettingsStore.normalizeScreenShareQualityPreset("low"))
+        assertEquals("smooth", AppSettingsStore.normalizeScreenShareQualityPreset("smooth"))
         assertEquals("original", AppSettingsStore.normalizeScreenShareQualityPreset("original"))
     }
 
     @Test
+    fun appSettingsStore_defaultsToLowAndPreservesDeliberatelySavedPresets() {
+        // Fresh preferences default to Low without writing an explicit preset override
+        val freshPrefs = FakeSharedPreferences()
+        val freshStore = AppSettingsStore(freshPrefs)
+        assertFalse(freshStore.hasExplicitScreenShareQualityPreset())
+        assertEquals("low", freshStore.load().screenShareQualityPreset)
+
+        // Updating unrelated settings must not freeze or overwrite an unset screen share preset
+        freshStore.update { it.copy(language = AppSettingsStore.LANG_EN, inputVolumePercent = 135, pipEnabled = false) }
+        assertFalse(freshPrefs.contains(AppSettingsStore.KEY_SCREEN_SHARE_QUALITY_PRESET))
+        assertFalse(freshStore.hasExplicitScreenShareQualityPreset())
+        assertEquals("low", freshStore.load().screenShareQualityPreset)
+        assertEquals(AppSettingsStore.LANG_EN, freshStore.load().language)
+        assertEquals(135, freshStore.load().inputVolumePercent)
+
+        // Deliberately saving Smooth persists it across reloads and unrelated setting edits
+        freshStore.saveScreenShareQualityPreset(ScreenShareQualityPreset.SMOOTH)
+        assertTrue(freshStore.hasExplicitScreenShareQualityPreset())
+        assertEquals("smooth", freshStore.load().screenShareQualityPreset)
+        freshStore.update { it.copy(outputVolumePercent = 150) }
+        assertEquals("smooth", freshStore.load().screenShareQualityPreset)
+
+        // Pre-existing saved Smooth or Original choices are preserved on upgrade
+        val savedSmoothStore = AppSettingsStore(
+            FakeSharedPreferences(mapOf(AppSettingsStore.KEY_SCREEN_SHARE_QUALITY_PRESET to "smooth")),
+        )
+        assertTrue(savedSmoothStore.hasExplicitScreenShareQualityPreset())
+        assertEquals("smooth", savedSmoothStore.load().screenShareQualityPreset)
+        savedSmoothStore.update { it.copy(language = AppSettingsStore.LANG_EN) }
+        assertEquals("smooth", savedSmoothStore.load().screenShareQualityPreset)
+
+        val savedOriginalStore = AppSettingsStore(
+            FakeSharedPreferences(mapOf(AppSettingsStore.KEY_SCREEN_SHARE_QUALITY_PRESET to "original")),
+        )
+        assertTrue(savedOriginalStore.hasExplicitScreenShareQualityPreset())
+        assertEquals("original", savedOriginalStore.load().screenShareQualityPreset)
+        savedOriginalStore.update { it.copy(noiseSuppression = false) }
+        assertEquals("original", savedOriginalStore.load().screenShareQualityPreset)
+
+        // Invalid legacy value falls back to Low and does not count as a deliberate preset
+        val invalidStore = AppSettingsStore(
+            FakeSharedPreferences(mapOf(AppSettingsStore.KEY_SCREEN_SHARE_QUALITY_PRESET to "bogus")),
+        )
+        assertFalse(invalidStore.hasExplicitScreenShareQualityPreset())
+        assertEquals("low", invalidStore.load().screenShareQualityPreset)
+    }
+
+    @Test
     fun screenShareSdkOptions_enforceCaptureAndPublishLimitsPerPreset() {
+        val lowTrackOpts = ScreenSharePolicy.videoTrackOptionsFor(1080, 2400)
+        assertTrue(lowTrackOpts.isScreencast)
+        assertEquals(288, lowTrackOpts.captureParams.width)
+        assertEquals(640, lowTrackOpts.captureParams.height)
+        assertEquals(20, lowTrackOpts.captureParams.maxFps)
+        assertFalse(lowTrackOpts.captureParams.adaptOutputToDimensions)
+
+        val lowPubOpts = ScreenSharePolicy.videoPublishOptionsFor(ScreenShareQualityPreset.LOW)
+        assertEquals("screen_share", lowPubOpts.name)
+        assertFalse(lowPubOpts.simulcast)
+        assertEquals(Track.Source.SCREEN_SHARE, lowPubOpts.source)
+        assertNotNull(lowPubOpts.videoEncoding)
+        assertEquals(500_000, lowPubOpts.videoEncoding?.maxBitrate)
+        assertEquals(20, lowPubOpts.videoEncoding?.maxFps)
+        assertEquals(
+            RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE,
+            lowPubOpts.degradationPreference,
+        )
+
+        val lowAudioProfile = ScreenSharePolicy.audioProfileFor(ScreenShareQualityPreset.LOW)
+        assertEquals(48_000, lowAudioProfile.sampleRateHz)
+        assertEquals(1, lowAudioProfile.channelCount)
+        assertFalse(lowAudioProfile.useStereoInput)
+        assertEquals(40_000, lowAudioProfile.bitrateBps)
+
+        val lowAudioPubOpts = ScreenSharePolicy.audioPublishOptionsFor(ScreenShareQualityPreset.LOW)
+        assertEquals("screen_share_audio", lowAudioPubOpts.name)
+        assertEquals(40_000, lowAudioPubOpts.audioBitrate)
+        assertFalse(lowAudioPubOpts.dtx)
+        assertTrue(lowAudioPubOpts.red)
+        assertEquals(Track.Source.SCREEN_SHARE_AUDIO, lowAudioPubOpts.source)
+
         val smoothTrackOpts = ScreenSharePolicy.videoTrackOptionsFor(1080, 2400, ScreenShareQualityPreset.SMOOTH)
         assertTrue(smoothTrackOpts.isScreencast)
         assertEquals(432, smoothTrackOpts.captureParams.width)
@@ -147,6 +401,13 @@ class ScreenShareAndAudioTest {
             smoothPubOpts.degradationPreference,
         )
 
+        val smoothAudioProfile = ScreenSharePolicy.audioProfileFor(ScreenShareQualityPreset.SMOOTH)
+        assertEquals(48_000, smoothAudioProfile.sampleRateHz)
+        assertEquals(2, smoothAudioProfile.channelCount)
+        assertTrue(smoothAudioProfile.useStereoInput)
+        assertEquals(96_000, smoothAudioProfile.bitrateBps)
+        assertEquals(96_000, ScreenSharePolicy.audioPublishOptionsFor(ScreenShareQualityPreset.SMOOTH).audioBitrate)
+
         val origTrackOpts = ScreenSharePolicy.videoTrackOptionsFor(2560, 1440, ScreenShareQualityPreset.ORIGINAL)
         assertTrue(origTrackOpts.isScreencast)
         assertEquals(1280, origTrackOpts.captureParams.width)
@@ -164,10 +425,119 @@ class ScreenShareAndAudioTest {
             RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION,
             origPubOpts.degradationPreference,
         )
+
+        val origAudioProfile = ScreenSharePolicy.audioProfileFor(ScreenShareQualityPreset.ORIGINAL)
+        assertEquals(48_000, origAudioProfile.sampleRateHz)
+        assertEquals(2, origAudioProfile.channelCount)
+        assertTrue(origAudioProfile.useStereoInput)
+        assertEquals(96_000, origAudioProfile.bitrateBps)
+        assertEquals(96_000, ScreenSharePolicy.audioPublishOptionsFor(ScreenShareQualityPreset.ORIGINAL).audioBitrate)
     }
 
     @Test
-    fun frameRateLimiter_enforces24And30FpsAcrossRefreshRatesAndIdleGaps() {
+    fun screenShareAudioMonoRoute_channelMasksBytesAndPcmConversion() {
+        assertEquals(AudioFormat.CHANNEL_IN_MONO, ScreenAudioPcmChannelRouter.channelMaskFor(1))
+        assertEquals(AudioFormat.CHANNEL_IN_STEREO, ScreenAudioPcmChannelRouter.channelMaskFor(2))
+
+        // Low mode (preferred=1) captures mono first, falling back to stereo if an OEM HAL rejects mono
+        assertEquals(listOf(1, 2), ScreenAudioPcmChannelRouter.captureChannelCandidates(preferredChannelCount = 1, callbackChannelCount = 1))
+        assertEquals(listOf(1, 2), ScreenAudioPcmChannelRouter.captureChannelCandidates(preferredChannelCount = 1, callbackChannelCount = 2))
+        // Higher presets (preferred=2) capture stereo first, falling back to mono if needed
+        assertEquals(listOf(2, 1), ScreenAudioPcmChannelRouter.captureChannelCandidates(preferredChannelCount = 2, callbackChannelCount = 2))
+        assertEquals(listOf(1, 2), ScreenAudioPcmChannelRouter.captureChannelCandidates(preferredChannelCount = 2, callbackChannelCount = 1))
+
+        // 48kHz 10ms PCM16 frame sizing: mono = 960 bytes, stereo = 1920 bytes
+        assertEquals(960, ScreenAudioPcmChannelRouter.captureByteCount(outputBytes = 960, outputChannels = 1, captureChannels = 1))
+        assertEquals(1920, ScreenAudioPcmChannelRouter.captureByteCount(outputBytes = 960, outputChannels = 1, captureChannels = 2))
+        assertEquals(1920, ScreenAudioPcmChannelRouter.captureByteCount(outputBytes = 1920, outputChannels = 2, captureChannels = 2))
+        assertEquals(960, ScreenAudioPcmChannelRouter.captureByteCount(outputBytes = 1920, outputChannels = 2, captureChannels = 1))
+
+        // Direct mono -> mono pass-through
+        val monoIn = ByteArray(8)
+        val monoSamples = intArrayOf(0, 12345, -12345, Short.MIN_VALUE.toInt())
+        monoSamples.forEachIndexed { idx, s -> ScreenAudioPcmChannelRouter.writePcm16Le(monoIn, idx * 2, s) }
+        val monoOut = ByteArray(8)
+        assertEquals(
+            8,
+            ScreenAudioPcmChannelRouter.convertPcm16Channels(monoIn, monoIn.size, 1, monoOut, monoOut.size, 1),
+        )
+        assertArrayEquals(monoIn, monoOut)
+
+        // Stereo -> mono downmix (fallback when AudioPlaybackCapture only opens stereo while WebRTC expects mono)
+        val stereoPairs = arrayOf(
+            1000 to -1000,
+            12000 to 4000,
+            -10000 to -2000,
+            Short.MAX_VALUE.toInt() to Short.MAX_VALUE.toInt(),
+            Short.MIN_VALUE.toInt() to Short.MIN_VALUE.toInt(),
+        )
+        val stereoIn = ByteArray(stereoPairs.size * 4)
+        stereoPairs.forEachIndexed { idx, (l, r) ->
+            ScreenAudioPcmChannelRouter.writePcm16Le(stereoIn, idx * 4, l)
+            ScreenAudioPcmChannelRouter.writePcm16Le(stereoIn, idx * 4 + 2, r)
+        }
+        val downmixedOut = ByteArray(stereoPairs.size * 2)
+        assertEquals(
+            downmixedOut.size,
+            ScreenAudioPcmChannelRouter.convertPcm16Channels(stereoIn, stereoIn.size, 2, downmixedOut, downmixedOut.size, 1),
+        )
+        assertEquals(0, ScreenAudioPcmChannelRouter.readPcm16Le(downmixedOut, 0))
+        assertEquals(8000, ScreenAudioPcmChannelRouter.readPcm16Le(downmixedOut, 2))
+        assertEquals(-6000, ScreenAudioPcmChannelRouter.readPcm16Le(downmixedOut, 4))
+        assertEquals(Short.MAX_VALUE.toInt(), ScreenAudioPcmChannelRouter.readPcm16Le(downmixedOut, 6))
+        assertEquals(Short.MIN_VALUE.toInt(), ScreenAudioPcmChannelRouter.readPcm16Le(downmixedOut, 8))
+
+        // Mono -> stereo dual-mono upmix (when capture is mono and WebRTC callback expects stereo)
+        val upmixedOut = ByteArray(monoSamples.size * 4)
+        assertEquals(
+            upmixedOut.size,
+            ScreenAudioPcmChannelRouter.convertPcm16Channels(monoIn, monoIn.size, 1, upmixedOut, upmixedOut.size, 2),
+        )
+        monoSamples.forEachIndexed { idx, expected ->
+            assertEquals(expected, ScreenAudioPcmChannelRouter.readPcm16Le(upmixedOut, idx * 4))
+            assertEquals(expected, ScreenAudioPcmChannelRouter.readPcm16Le(upmixedOut, idx * 4 + 2))
+        }
+    }
+
+    @Test
+    fun frameRateLimiter_enforces20_24And30FpsAcrossRefreshRatesAndIdleGaps() {
+        // 60Hz input capped to 20fps (Low preset) over 2 seconds -> 40 frames
+        val limiter60To20 = ScreenShareFrameRateLimiter(20)
+        var accepted60To20 = 0
+        for (i in 0 until 120) {
+            val tsNs = (i * 1_000_000_000L) / 60L
+            if (limiter60To20.shouldAccept(tsNs)) accepted60To20++
+        }
+        assertEquals(40, accepted60To20)
+
+        // 90Hz input capped to 20fps over 2 seconds -> 40 frames
+        val limiter90To20 = ScreenShareFrameRateLimiter(20)
+        var accepted90To20 = 0
+        for (i in 0 until 180) {
+            val tsNs = (i * 1_000_000_000L) / 90L
+            if (limiter90To20.shouldAccept(tsNs)) accepted90To20++
+        }
+        assertEquals(40, accepted90To20)
+
+        // 120Hz input capped to 20fps over 2 seconds -> 40 frames
+        val limiter120To20 = ScreenShareFrameRateLimiter(20)
+        var accepted120To20 = 0
+        for (i in 0 until 240) {
+            val tsNs = (i * 1_000_000_000L) / 120L
+            if (limiter120To20.shouldAccept(tsNs)) accepted120To20++
+        }
+        assertEquals(40, accepted120To20)
+
+        // 60Hz input with +/-1ms vsync jitter capped to 20fps over 2 seconds -> 40 frames
+        val limiter60JitterTo20 = ScreenShareFrameRateLimiter(20)
+        var accepted60JitterTo20 = 0
+        for (i in 0 until 120) {
+            val jitterNs = if (i % 2 == 0) -1_000_000L else 1_000_000L
+            val tsNs = ((i * 1_000_000_000L) / 60L + jitterNs).coerceAtLeast(0L)
+            if (limiter60JitterTo20.shouldAccept(tsNs)) accepted60JitterTo20++
+        }
+        assertEquals(40, accepted60JitterTo20)
+
         // 60Hz input capped to 24fps over 2 seconds -> 48 frames
         val limiter60To24 = ScreenShareFrameRateLimiter(24)
         var accepted60To24 = 0
@@ -206,7 +576,7 @@ class ScreenShareAndAudioTest {
         assertEquals(60, accepted60To30)
 
         // Static screen pause (3 seconds idle) -> immediate accept on resume, no catch-up burst
-        val idleLimiter = ScreenShareFrameRateLimiter(24)
+        val idleLimiter = ScreenShareFrameRateLimiter(20)
         assertTrue(idleLimiter.shouldAccept(1_000_000_000L))
         assertTrue(idleLimiter.shouldAccept(4_000_000_000L))
         assertFalse(idleLimiter.shouldAccept(4_016_666_666L))
@@ -214,12 +584,14 @@ class ScreenShareAndAudioTest {
         assertTrue(idleLimiter.shouldAccept(4_050_000_000L))
 
         // Backwards clock jump recovers immediately instead of stalling
-        val jumpLimiter = ScreenShareFrameRateLimiter(24)
+        val jumpLimiter = ScreenShareFrameRateLimiter(20)
         assertTrue(jumpLimiter.shouldAccept(10_000_000_000L))
         assertTrue(jumpLimiter.shouldAccept(1_000_000_000L))
         assertFalse(jumpLimiter.shouldAccept(1_016_000_000L))
 
         // Dynamic FPS update
+        jumpLimiter.updateMaxFps(24)
+        assertEquals(24, jumpLimiter.currentMaxFps())
         jumpLimiter.updateMaxFps(30)
         assertEquals(30, jumpLimiter.currentMaxFps())
     }

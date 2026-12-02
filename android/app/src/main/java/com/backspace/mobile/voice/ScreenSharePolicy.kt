@@ -2,6 +2,7 @@ package com.backspace.mobile.voice
 
 import android.content.pm.ServiceInfo
 import android.os.Build
+import io.livekit.android.room.participant.AudioTrackPublishOptions
 import io.livekit.android.room.participant.VideoTrackPublishOptions
 import io.livekit.android.room.track.LocalVideoTrackOptions
 import io.livekit.android.room.track.Track
@@ -18,19 +19,43 @@ enum class DeviceAudioShareSupport {
     UNSUPPORTED_ANDROID_VERSION,
 }
 
+data class ScreenShareAudioProfile(
+    val sampleRateHz: Int,
+    val channelCount: Int,
+    val bitrateBps: Int,
+) {
+    val useStereoInput: Boolean get() = channelCount >= 2
+}
+
 enum class ScreenShareQualityPreset(
     val storageValue: String,
     val maxLongSidePx: Int,
     val maxFps: Int,
     val maxBitrateBps: Int,
     val degradationPreference: RtpParameters.DegradationPreference,
+    val audioSampleRateHz: Int,
+    val audioChannelCount: Int,
+    val audioBitrateBps: Int,
 ) {
+    LOW(
+        storageValue = "low",
+        maxLongSidePx = 640,
+        maxFps = 20,
+        maxBitrateBps = 500_000,
+        degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE,
+        audioSampleRateHz = 48_000,
+        audioChannelCount = 1,
+        audioBitrateBps = 40_000,
+    ),
     SMOOTH(
         storageValue = "smooth",
         maxLongSidePx = 960,
         maxFps = 24,
         maxBitrateBps = 1_000_000,
         degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE,
+        audioSampleRateHz = 48_000,
+        audioChannelCount = 2,
+        audioBitrateBps = 96_000,
     ),
     ORIGINAL(
         storageValue = "original",
@@ -38,26 +63,51 @@ enum class ScreenShareQualityPreset(
         maxFps = 30,
         maxBitrateBps = 2_500_000,
         degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION,
+        audioSampleRateHz = 48_000,
+        audioChannelCount = 2,
+        audioBitrateBps = 96_000,
     );
 
+    val audioProfile: ScreenShareAudioProfile
+        get() = ScreenShareAudioProfile(
+            sampleRateHz = audioSampleRateHz,
+            channelCount = audioChannelCount,
+            bitrateBps = audioBitrateBps,
+        )
+
     companion object {
-        val DEFAULT: ScreenShareQualityPreset = SMOOTH
+        val DEFAULT: ScreenShareQualityPreset = LOW
+
+        fun fromStorageValueOrNull(value: String?): ScreenShareQualityPreset? {
+            val normalized = value?.trim().orEmpty()
+            if (normalized.isEmpty()) return null
+            return entries.firstOrNull { it.storageValue.equals(normalized, ignoreCase = true) }
+        }
 
         fun fromStorageValue(value: String?): ScreenShareQualityPreset =
-            entries.firstOrNull { it.storageValue.equals(value?.trim(), ignoreCase = true) }
-                ?: DEFAULT
+            fromStorageValueOrNull(value) ?: DEFAULT
     }
 }
 
 object ScreenSharePolicy {
     val DEFAULT_QUALITY_PRESET: ScreenShareQualityPreset = ScreenShareQualityPreset.DEFAULT
-    const val DEFAULT_MAX_LONG_SIDE_PX = 960
+    const val LOW_MAX_LONG_SIDE_PX = 640
+    const val SMOOTH_MAX_LONG_SIDE_PX = 960
     const val ORIGINAL_MAX_LONG_SIDE_PX = 1280
+    const val DEFAULT_MAX_LONG_SIDE_PX = LOW_MAX_LONG_SIDE_PX
     const val MIN_DIMENSION_PX = 64
-    const val DEFAULT_FPS = 24
+    const val LOW_FPS = 20
+    const val SMOOTH_FPS = 24
     const val ORIGINAL_FPS = 30
-    const val DEFAULT_MAX_BITRATE_BPS = 1_000_000
+    const val DEFAULT_FPS = LOW_FPS
+    const val LOW_MAX_BITRATE_BPS = 500_000
+    const val SMOOTH_MAX_BITRATE_BPS = 1_000_000
     const val ORIGINAL_MAX_BITRATE_BPS = 2_500_000
+    const val DEFAULT_MAX_BITRATE_BPS = LOW_MAX_BITRATE_BPS
+    const val SCREEN_SHARE_AUDIO_SAMPLE_RATE_HZ = 48_000
+    const val SCREEN_SHARE_AUDIO_MONO_CHANNELS = 1
+    const val SCREEN_SHARE_AUDIO_STEREO_CHANNELS = 2
+    const val SCREEN_SHARE_AUDIO_LOW_BITRATE_BPS = 40_000
     const val SCREEN_SHARE_AUDIO_BITRATE_BPS = 96_000
     const val SCREEN_SHARE_AUDIO_TOKEN_PURPOSE = "screen_share_audio"
     const val SCREEN_SHARE_AUDIO_IDENTITY_SUFFIX = ":screen_share_audio"
@@ -125,6 +175,20 @@ object ScreenSharePolicy {
         simulcast = false,
         source = Track.Source.SCREEN_SHARE,
         degradationPreference = preset.degradationPreference,
+    )
+
+    fun audioProfileFor(
+        preset: ScreenShareQualityPreset = DEFAULT_QUALITY_PRESET,
+    ): ScreenShareAudioProfile = preset.audioProfile
+
+    fun audioPublishOptionsFor(
+        preset: ScreenShareQualityPreset = DEFAULT_QUALITY_PRESET,
+    ): AudioTrackPublishOptions = AudioTrackPublishOptions(
+        name = "screen_share_audio",
+        audioBitrate = preset.audioBitrateBps,
+        dtx = false,
+        red = true,
+        source = Track.Source.SCREEN_SHARE_AUDIO,
     )
 
     private fun makeEven(value: Int): Int {

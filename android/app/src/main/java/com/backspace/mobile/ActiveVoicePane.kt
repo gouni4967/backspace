@@ -648,6 +648,7 @@ internal class ActiveVoicePane(
     }
 
     private fun activePresetSummary(preset: ScreenShareQualityPreset): String = when (preset) {
+        ScreenShareQualityPreset.LOW -> act.getString(R.string.screen_share_active_preset_low)
         ScreenShareQualityPreset.SMOOTH -> act.getString(R.string.screen_share_active_preset_smooth)
         ScreenShareQualityPreset.ORIGINAL -> act.getString(R.string.screen_share_active_preset_original)
     }
@@ -680,7 +681,7 @@ internal class ActiveVoicePane(
             val indicator: TextView,
             val title: TextView,
         )
-        val presetOptionViews = ArrayList<PresetOptionViews>(2)
+        val presetOptionViews = ArrayList<PresetOptionViews>(3)
 
         fun updatePresetOptionStyles() {
             presetOptionViews.forEach { option ->
@@ -745,6 +746,14 @@ internal class ActiveVoicePane(
                 text = act.getString(R.string.screen_share_quality_hint)
                 setPadding(0, dp(4), 0, dp(10))
             })
+            addView(
+                buildPresetOption(
+                    preset = ScreenShareQualityPreset.LOW,
+                    titleRes = R.string.screen_share_quality_low_title,
+                    descRes = R.string.screen_share_quality_low_desc,
+                ),
+                LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) },
+            )
             addView(
                 buildPresetOption(
                     preset = ScreenShareQualityPreset.SMOOTH,
