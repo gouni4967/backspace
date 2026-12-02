@@ -3,13 +3,24 @@ package com.backspace.mobile
 import android.content.Context
 import android.graphics.*
 import android.graphics.drawable.*
+import android.net.Uri
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.*
 import android.widget.*
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import com.backspace.mobile.data.*
+import com.backspace.mobile.net.ApiHttpException
 import com.backspace.mobile.net.BackspaceApi
+import com.backspace.mobile.net.TusAttachmentUploader
+import com.backspace.mobile.net.TusUploadException
 import com.backspace.mobile.push.ActiveConversationTracker
 import com.backspace.mobile.push.PushManager
 import kotlinx.coroutines.launch
@@ -58,6 +69,21 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
 ) : LinearLayout(act) {
     var spaceId: String? = null; private var token: String? = null; private var ch: ChannelItem? = null
     private var msgs: List<MessageItem> = emptyList(); private var sending = false; private var loadReq = 0; private var sendReq = 0
+    private val draftAttachments = mutableListOf<DraftAttachment>()
+    private val uploadJobs = LinkedHashMap<String, kotlinx.coroutines.Job>()
+    private var draftSessionGen = 0
+    private var pickerReq = 0
+    private data class PendingPickerContext(
+        val reqId: Int,
+        val sessionGen: Int,
+        val channelId: String,
+        val token: String,
+        val origin: String?,
+    )
+    private var pendingPicker: PendingPickerContext? = null
+    private val documentPicker = act.registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        onDocumentsPicked(uris)
+    }
     private var notifReq = 0; private var notifSaving = false; private var notifLoaded = false
     private var isGroupDm = false
     private var dmNotifMuted = false; private var dmNotifMutedUntil: Long? = null
@@ -87,8 +113,40 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
     }
     private val status = act.label("", 12f, C_MUTED).apply { setPadding(0, act.dp(4), 0, act.dp(4)); visibility = GONE }; private val readOnly = act.label(act.getString(R.string.chat_read_only_banner), 12f, C_MUTED).apply { gravity = Gravity.CENTER; background = act.box(C_SURF, 10); setPadding(act.dp(12), act.dp(10), act.dp(12), act.dp(10)); visibility = GONE }
     private val list = LinearLayout(act).apply { orientation = VERTICAL }; private val scroll = ScrollView(act).apply { addView(list, ViewGroup.LayoutParams(-1, -2)) }
-    private val input = EditText(act).apply { textSize = 17f; setTextColor(C_TEXT); setHintTextColor(C_MUTED); background = act.box(C_INPUT, 12, C_BORDER); setPadding(act.dp(12), act.dp(10), act.dp(12), act.dp(10)); maxLines = 4 }
-    private val sendBtn = act.actionBtn(act.getString(R.string.chat_send), C_ACCENT) { send() }.apply { setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD) }; private val composer = LinearLayout(act).apply { orientation = HORIZONTAL; gravity = Gravity.BOTTOM; addView(input, LayoutParams(0, -2, 1f)); addView(sendBtn, LayoutParams(-2, -2).apply { marginStart = act.dp(8) }) }
+    private val draftAttachmentsRow = LinearLayout(act).apply { orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+    private val draftAttachmentsScroll = HorizontalScrollView(act).apply {
+        isHorizontalScrollBarEnabled = false
+        visibility = GONE
+        addView(draftAttachmentsRow, ViewGroup.LayoutParams(-2, -2))
+    }
+    private val attachBtn = act.actionBtn("+", C_SURF) { launchDocumentPicker() }.apply {
+        textSize = 20f
+        setTextColor(C_LAVENDER)
+        setTypeface(null, Typeface.BOLD)
+        background = act.box(C_SURF, 12, C_BORDER)
+        minWidth = act.dp(44)
+        minimumWidth = act.dp(44)
+        minHeight = act.dp(44)
+        minimumHeight = act.dp(44)
+        setPadding(act.dp(10), act.dp(6), act.dp(10), act.dp(6))
+        contentDescription = act.getString(R.string.chat_attach_file_desc)
+    }
+    private val input = EditText(act).apply {
+        textSize = 17f; setTextColor(C_TEXT); setHintTextColor(C_MUTED); background = act.box(C_INPUT, 12, C_BORDER)
+        setPadding(act.dp(12), act.dp(10), act.dp(12), act.dp(10)); maxLines = 4
+        addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) = syncComposerControls()
+        })
+    }
+    private val sendBtn = act.actionBtn(act.getString(R.string.chat_send), C_ACCENT) { send() }.apply { setTextColor(Color.WHITE); setTypeface(null, Typeface.BOLD) }
+    private val composer = LinearLayout(act).apply {
+        orientation = HORIZONTAL; gravity = Gravity.BOTTOM
+        addView(attachBtn, LayoutParams(-2, -2).apply { marginEnd = act.dp(8) })
+        addView(input, LayoutParams(0, -2, 1f))
+        addView(sendBtn, LayoutParams(-2, -2).apply { marginStart = act.dp(8) })
+    }
     init {
         orientation = VERTICAL; background = act.box(0xFF1A1A23.toInt(), 22, 0xFF2D2940.toInt()); setPadding(act.dp(14), act.dp(14), act.dp(14), act.dp(6)); visibility = GONE
         act.onBackPressedDispatcher.addCallback(act, backCb)
@@ -101,19 +159,42 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         addView(top, LayoutParams(-1, -2).apply { bottomMargin = act.dp(8) })
         addView(View(act).apply { setBackgroundColor(0xFF2A2738.toInt()) }, LayoutParams(-1, act.dp(1).coerceAtLeast(1)).apply { bottomMargin = act.dp(4) })
         addView(status, LayoutParams(-1, -2)); addView(scroll, LayoutParams(-1, 0, 1f))
+        addView(draftAttachmentsScroll, LayoutParams(-1, -2).apply { topMargin = act.dp(6) })
         addView(composer, LayoutParams(-1, -2).apply { topMargin = act.dp(8); bottomMargin = act.dp(4) }); addView(readOnly, LayoutParams(-1, -2).apply { topMargin = act.dp(8); bottomMargin = act.dp(4) })
     }
     fun currentId(): String? = ch?.id
-    fun sync(auth: String, updated: ChannelItem) { token = auth; ch = updated; syncChrome(updated) }
+    fun sync(auth: String, updated: ChannelItem) {
+        val clearDrafts = ChatAttachmentDraftPolicy.shouldClearAttachmentsOnSync(ch, token, updated, auth)
+        val hadDrafts = draftAttachments.isNotEmpty()
+        if (clearDrafts) clearDraftAttachments()
+        token = auth; ch = updated; syncChrome(updated)
+        if (clearDrafts && hadDrafts && !updated.canAttachFiles() && updated.can(ChannelItem.SEND)) {
+            setStatus(act.getString(R.string.chat_attach_no_permission))
+        }
+    }
+    fun onSessionTokenChanged(newToken: String) {
+        if (token == null || token == newToken) return
+        val hadDrafts = draftAttachments.isNotEmpty()
+        clearDraftAttachments()
+        token = newToken
+        if (visibility == VISIBLE) {
+            ch?.let(::syncChrome)
+            if (hadDrafts) setStatus(act.getString(R.string.chat_attachment_session_reset))
+        }
+    }
+    fun cancelDraftUploads() {
+        clearDraftAttachments()
+    }
     fun close() {
         ch?.id?.let { ActiveConversationTracker.clearIfCurrent(it) }
         notifDialog?.dismiss(); notifDialog = null
+        clearDraftAttachments()
         incomingRefresh?.cancel(); avatarRequest?.cancel(); dmProfile = null; isGroupDm = false; afterRead = null
         loadReq++; sendReq++; notifReq++; notifSaving = false; notifLoaded = false
         dmNotifMuted = false; dmNotifMutedUntil = null; channelNotifLevel = null; spaceNotifLevel = "mentions"
         channelNotifMuted = false; channelNotifMutedUntil = null; spaceNotifMuted = false; spaceNotifMutedUntil = null
         token = null; spaceId = null; ch = null; msgs = emptyList(); sending = false
-        input.text.clear(); visibility = GONE; listPane.visibility = VISIBLE; backCb.isEnabled = false; onNavigationChanged()
+        input.text.clear(); setStatus(null); visibility = GONE; listPane.visibility = VISIBLE; backCb.isEnabled = false; onNavigationChanged()
     }
 
     fun refreshNotificationState() {
@@ -139,7 +220,14 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         this.isGroupDm = target.type == "dm" && isGroupDm
         notifDialog?.dismiss(); notifDialog = null
         showConversationAvatar(target, profile)
-        if (ch?.id != target.id) { input.text.clear(); msgs = emptyList() }
+        val resetDrafts = ChatAttachmentDraftPolicy.shouldResetDraftsOnOpen(ch, token, target, auth)
+        if (resetDrafts) {
+            clearDraftAttachments()
+            input.text.clear()
+            msgs = emptyList()
+        } else if (!target.canAttachFiles()) {
+            clearDraftAttachments()
+        }
         token = auth; spaceId = sid; ch = target; sending = false; sendReq++; notifSaving = false; notifLoaded = false
         dmNotifMuted = false; dmNotifMutedUntil = null; channelNotifLevel = null; spaceNotifLevel = "mentions"
         channelNotifMuted = false; channelNotifMutedUntil = null; spaceNotifMuted = false; spaceNotifMutedUntil = null
@@ -176,9 +264,373 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
 
     private fun syncChrome(c: ChannelItem) {
         title.text = if (c.type == "dm") c.name else if (c.isText) "# ${c.name}" else act.getString(R.string.chat_voice_chat_title, c.name); topic.text = if (c.type == "dm") dmProfile?.bio.orEmpty() else c.topic.orEmpty(); topic.visibility = if (topic.text.isBlank()) GONE else VISIBLE; input.hint = act.getString(R.string.chat_input_hint, c.name)
-        val canSend = c.can(ChannelItem.SEND); composer.visibility = if (canSend) VISIBLE else GONE; readOnly.visibility = if (canSend) GONE else VISIBLE
-        sendBtn.isEnabled = !sending; sendBtn.text = act.getString(if (sending) R.string.chat_sending else R.string.chat_send)
+        val canSend = c.can(ChannelItem.SEND)
+        composer.visibility = if (canSend) VISIBLE else GONE
+        readOnly.visibility = if (canSend) GONE else VISIBLE
+        attachBtn.visibility = if (c.canAttachFiles()) VISIBLE else GONE
+        renderDraftAttachments()
+        syncComposerControls()
         renderNotificationButton()
+    }
+
+    private fun syncComposerControls() {
+        val c = ch
+        val canAttach = c?.canAttachFiles() == true
+        attachBtn.visibility = if (canAttach) VISIBLE else GONE
+        attachBtn.isEnabled = canAttach && !sending
+        attachBtn.alpha = if (attachBtn.isEnabled) 1f else 0.5f
+        val hasUploading = ChatAttachmentDraftPolicy.hasUploading(draftAttachments)
+        val canSubmit = ChatAttachmentDraftPolicy.canSendMessage(c, input.text.toString(), draftAttachments, sending)
+        sendBtn.isEnabled = canSubmit
+        sendBtn.alpha = if (canSubmit) 1f else 0.55f
+        sendBtn.text = act.getString(
+            when {
+                sending -> R.string.chat_sending
+                hasUploading -> R.string.chat_uploading
+                else -> R.string.chat_send
+            },
+        )
+    }
+
+    private fun launchDocumentPicker() {
+        val auth = token ?: return
+        val c = ch ?: return
+        if (sending || !c.canAttachFiles()) {
+            setStatus(act.getString(R.string.chat_attach_no_permission))
+            return
+        }
+        val reqId = ++pickerReq
+        pendingPicker = PendingPickerContext(
+            reqId = reqId,
+            sessionGen = draftSessionGen,
+            channelId = c.id,
+            token = auth,
+            origin = c.origin,
+        )
+        val launched = runCatching { documentPicker.launch(arrayOf("*/*")) }.isSuccess
+        if (!launched) {
+            pendingPicker = null
+            setStatus(act.getString(R.string.chat_attach_picker_unavailable))
+        }
+    }
+
+    private fun onDocumentsPicked(uris: List<Uri>) {
+        val expected = pendingPicker
+        pendingPicker = null
+        if (expected == null || uris.isEmpty()) return
+        val current = ch ?: return
+        val auth = token ?: return
+        if (expected.reqId != pickerReq ||
+            expected.sessionGen != draftSessionGen ||
+            visibility != VISIBLE ||
+            current.id != expected.channelId ||
+            current.origin != expected.origin ||
+            auth != expected.token ||
+            !current.canAttachFiles() ||
+            sending
+        ) {
+            return
+        }
+        setStatus(null)
+        uris.forEach { uri -> stagePickedDocument(uri, auth, current, expected.sessionGen) }
+    }
+
+    private fun stagePickedDocument(uri: Uri, auth: String, target: ChannelItem, sessionGen: Int) {
+        act.lifecycleScope.launch {
+            val inspected = runCatching { BackspaceApi.inspectPickedDocument(act.contentResolver, uri) }
+            if (sessionGen != draftSessionGen ||
+                visibility != VISIBLE ||
+                ch?.id != target.id ||
+                ch?.origin != target.origin ||
+                token != auth ||
+                ch?.canAttachFiles() != true
+            ) {
+                return@launch
+            }
+            inspected.onSuccess { info ->
+                val draft = DraftAttachment(
+                    localId = UUID.randomUUID().toString(),
+                    uriString = uri.toString(),
+                    displayName = info.displayName,
+                    mimeType = info.mimeType,
+                    sizeBytes = info.sizeBytes,
+                    status = DraftAttachmentStatus.UPLOADING,
+                )
+                draftAttachments.add(draft)
+                renderDraftAttachments()
+                syncComposerControls()
+                startDraftUpload(draft.localId, auth, target, sessionGen)
+            }.onFailure { err ->
+                setStatus(err.message ?: act.getString(R.string.api_attachment_read_failed))
+            }
+        }
+    }
+
+    private fun startDraftUpload(localId: String, auth: String, target: ChannelItem, sessionGen: Int) {
+        val initial = draftAttachments.firstOrNull { it.localId == localId } ?: return
+        uploadJobs.remove(localId)?.cancel()
+        val resumeUrl = initial.tusUploadUrl.takeIf { initial.canResume }
+        updateDraft(localId) {
+            it.copy(
+                status = DraftAttachmentStatus.UPLOADING,
+                errorMessage = null,
+                uploadedBytes = if (resumeUrl != null) it.uploadedBytes else 0L,
+            )
+        }
+        renderDraftAttachments()
+        syncComposerControls()
+        val job = act.lifecycleScope.launch {
+            try {
+                val uploaded = BackspaceApi.uploadChatAttachment(
+                    token = auth,
+                    resolver = act.contentResolver,
+                    uri = Uri.parse(initial.uriString),
+                    displayName = initial.displayName,
+                    mimeType = initial.mimeType,
+                    sizeBytes = initial.sizeBytes,
+                    channelOrigin = target.origin,
+                    existingUploadUrl = resumeUrl,
+                    onUploadCreated = { uploadUrl ->
+                        act.runOnUiThread {
+                            if (sessionGen == draftSessionGen && ch?.id == target.id && token == auth) {
+                                updateDraft(localId) { it.copy(tusUploadUrl = uploadUrl, canResume = true) }
+                            }
+                        }
+                    },
+                    onProgress = { loaded, total ->
+                        act.runOnUiThread {
+                            if (sessionGen == draftSessionGen && ch?.id == target.id && token == auth) {
+                                val prev = draftAttachments.firstOrNull { it.localId == localId }
+                                if (prev != null && prev.status == DraftAttachmentStatus.UPLOADING) {
+                                    val prevPct = ChatAttachmentDraftPolicy.progressPercent(prev)
+                                    val next = prev.copy(
+                                        uploadedBytes = loaded,
+                                        sizeBytes = if (total >= 0L) total else prev.sizeBytes,
+                                    )
+                                    val nextPct = ChatAttachmentDraftPolicy.progressPercent(next)
+                                    updateDraft(localId) { next }
+                                    if (nextPct != prevPct) renderDraftAttachments()
+                                }
+                            }
+                        }
+                    },
+                )
+                if (sessionGen != draftSessionGen || ch?.id != target.id || token != auth) return@launch
+                uploadJobs.remove(localId)
+                if (updateDraft(localId) {
+                        it.copy(
+                            status = DraftAttachmentStatus.UPLOADED,
+                            uploadedBytes = uploaded.size,
+                            sizeBytes = uploaded.size,
+                            uploaded = uploaded,
+                            errorMessage = null,
+                            canResume = false,
+                        )
+                    }
+                ) {
+                    renderDraftAttachments()
+                    syncComposerControls()
+                    if (!ChatAttachmentDraftPolicy.hasFailed(draftAttachments)) setStatus(null)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (sessionGen != draftSessionGen || ch?.id != target.id || token != auth) return@launch
+                uploadJobs.remove(localId)
+                val permanent = (err as? TusUploadException)?.permanent == true
+                val message = err.message?.takeIf { it.isNotBlank() }
+                    ?: act.getString(R.string.chat_attachment_upload_failed)
+                if (updateDraft(localId) {
+                        it.copy(
+                            status = DraftAttachmentStatus.FAILED,
+                            errorMessage = message,
+                            tusUploadUrl = if (permanent) null else it.tusUploadUrl,
+                            canResume = !permanent && !it.tusUploadUrl.isNullOrBlank(),
+                        )
+                    }
+                ) {
+                    renderDraftAttachments()
+                    syncComposerControls()
+                    setStatus(message)
+                }
+            }
+        }
+        uploadJobs[localId] = job
+    }
+
+    private fun retryDraftAttachment(localId: String) {
+        if (sending) return
+        val auth = token ?: return
+        val c = ch ?: return
+        if (!c.canAttachFiles()) {
+            setStatus(act.getString(R.string.chat_attach_no_permission))
+            return
+        }
+        val draft = draftAttachments.firstOrNull { it.localId == localId } ?: return
+        if (draft.status != DraftAttachmentStatus.FAILED) return
+        setStatus(null)
+        startDraftUpload(localId, auth, c, draftSessionGen)
+    }
+
+    private fun removeDraftAttachment(localId: String) {
+        if (sending) return
+        val idx = draftAttachments.indexOfFirst { it.localId == localId }
+        if (idx < 0) return
+        val draft = draftAttachments.removeAt(idx)
+        val activeJob = uploadJobs.remove(localId)
+        if (activeJob != null && activeJob.isActive) {
+            activeJob.cancel()
+        } else if (draft.uploaded == null && !draft.tusUploadUrl.isNullOrBlank()) {
+            val auth = token
+            val origin = ch?.origin
+            val tusUrl = draft.tusUploadUrl
+            if (auth != null) {
+                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                    BackspaceApi.abortChatAttachmentUpload(auth, tusUrl, channelOrigin = origin)
+                }
+            }
+        }
+        renderDraftAttachments()
+        syncComposerControls()
+        if (!ChatAttachmentDraftPolicy.hasFailed(draftAttachments)) setStatus(null)
+    }
+
+    private fun clearDraftAttachments() {
+        draftSessionGen++
+        pickerReq++
+        pendingPicker = null
+        val prevToken = token
+        val prevOrigin = ch?.origin
+        val activeIds = uploadJobs.keys.toSet()
+        uploadJobs.values.forEach { it.cancel() }
+        uploadJobs.clear()
+        if (prevToken != null) {
+            draftAttachments.forEach { draft ->
+                if (draft.localId !in activeIds && draft.uploaded == null && !draft.tusUploadUrl.isNullOrBlank()) {
+                    val tusUrl = draft.tusUploadUrl
+                    CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                        BackspaceApi.abortChatAttachmentUpload(prevToken, tusUrl, channelOrigin = prevOrigin)
+                    }
+                }
+            }
+        }
+        draftAttachments.clear()
+        renderDraftAttachments()
+        syncComposerControls()
+    }
+
+    private fun updateDraft(localId: String, transform: (DraftAttachment) -> DraftAttachment): Boolean {
+        val idx = draftAttachments.indexOfFirst { it.localId == localId }
+        if (idx < 0) return false
+        draftAttachments[idx] = transform(draftAttachments[idx])
+        return true
+    }
+
+    private fun renderDraftAttachments() {
+        draftAttachmentsRow.removeAllViews()
+        val canShow = ch?.canAttachFiles() == true && draftAttachments.isNotEmpty()
+        draftAttachmentsScroll.visibility = if (canShow) VISIBLE else GONE
+        if (!canShow) return
+        draftAttachments.forEachIndexed { idx, draft ->
+            val isFailed = draft.status == DraftAttachmentStatus.FAILED
+            val isReady = draft.status == DraftAttachmentStatus.UPLOADED
+            val chipFill = when {
+                isFailed -> 0xFF2B1A22.toInt()
+                isReady -> 0xFF232136.toInt()
+                else -> C_SURF
+            }
+            val chipStroke = when {
+                isFailed -> 0xFF66303E.toInt()
+                isReady -> 0xFF4A3F7A.toInt()
+                else -> C_BORDER
+            }
+            val sizeText = ChatAttachmentDraftPolicy.formatFileSize(draft.sizeBytes)
+            val subText = when (draft.status) {
+                DraftAttachmentStatus.UPLOADING -> {
+                    val pct = ChatAttachmentDraftPolicy.progressPercent(draft)
+                    if (sizeText.isNotEmpty()) {
+                        act.getString(R.string.chat_attachment_uploading_size_pct, sizeText, pct)
+                    } else {
+                        act.getString(R.string.chat_attachment_uploading_pct, pct)
+                    }
+                }
+                DraftAttachmentStatus.UPLOADED -> {
+                    if (sizeText.isNotEmpty()) {
+                        act.getString(R.string.chat_attachment_ready_size, sizeText)
+                    } else {
+                        act.getString(R.string.chat_attachment_ready)
+                    }
+                }
+                DraftAttachmentStatus.FAILED -> draft.errorMessage ?: act.getString(R.string.chat_attachment_upload_failed)
+            }
+            val subColor = when (draft.status) {
+                DraftAttachmentStatus.UPLOADING -> C_LAVENDER
+                DraftAttachmentStatus.UPLOADED -> 0xFF86EFAC.toInt()
+                DraftAttachmentStatus.FAILED -> 0xFFFDA4AF.toInt()
+            }
+            val infoCol = LinearLayout(act).apply {
+                orientation = VERTICAL
+                addView(act.label(draft.displayName, 12.5f, C_TEXT, true).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+                    maxWidth = act.dp(156)
+                })
+                addView(act.label(subText, 11f, subColor).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    maxWidth = act.dp(156)
+                }, LayoutParams(-2, -2).apply { topMargin = act.dp(1) })
+            }
+            val chip = LinearLayout(act).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = act.box(chipFill, 12, chipStroke)
+                setPadding(act.dp(10), act.dp(6), act.dp(6), act.dp(6))
+                addView(infoCol, LayoutParams(-2, -2))
+            }
+            if (isFailed) {
+                val retryChipBtn = act.actionBtn(act.getString(R.string.common_retry), 0xFF3A2430.toInt()) {
+                    retryDraftAttachment(draft.localId)
+                }.apply {
+                    textSize = 11.5f
+                    setTextColor(0xFFFDA4AF.toInt())
+                    background = act.box(0xFF3A2430.toInt(), 8, 0xFF66303E.toInt())
+                    minWidth = act.dp(36)
+                    minimumWidth = act.dp(36)
+                    minHeight = act.dp(32)
+                    minimumHeight = act.dp(32)
+                    setPadding(act.dp(8), act.dp(4), act.dp(8), act.dp(4))
+                    isEnabled = !sending
+                    contentDescription = act.getString(R.string.chat_attachment_retry_desc, draft.displayName)
+                }
+                chip.addView(retryChipBtn, LayoutParams(-2, -2).apply { marginStart = act.dp(6) })
+            }
+            val removeChipBtn = act.actionBtn("×", Color.TRANSPARENT) {
+                removeDraftAttachment(draft.localId)
+            }.apply {
+                textSize = 15f
+                setTextColor(if (isFailed) 0xFFFDA4AF.toInt() else C_MUTED)
+                background = act.box(0x22FFFFFF, 8)
+                minWidth = act.dp(32)
+                minimumWidth = act.dp(32)
+                minHeight = act.dp(32)
+                minimumHeight = act.dp(32)
+                setPadding(act.dp(6), act.dp(2), act.dp(6), act.dp(2))
+                isEnabled = !sending
+                contentDescription = act.getString(
+                    if (draft.status == DraftAttachmentStatus.UPLOADING) {
+                        R.string.chat_attachment_cancel_desc
+                    } else {
+                        R.string.chat_attachment_remove_desc
+                    },
+                    draft.displayName,
+                )
+            }
+            chip.addView(removeChipBtn, LayoutParams(-2, -2).apply { marginStart = act.dp(6) })
+            draftAttachmentsRow.addView(chip, LayoutParams(-2, -2).apply {
+                if (idx > 0) marginStart = act.dp(8)
+            })
+        }
     }
 
     private fun renderNotificationButton() {
@@ -458,19 +910,82 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         if (!c.can(ChannelItem.HISTORY)) { setStatus(act.getString(R.string.chat_no_history_permission)); render(); return }
         if (!background) { setStatus(act.getString(R.string.chat_loading_messages)); render(loading = true) }
         act.lifecycleScope.launch {
-            runCatching { BackspaceApi.getMessages(auth, c.id, dm = c.type == "dm") }
-                .onSuccess { if (req == loadReq && ch?.id == c.id && token == auth) { msgs = it; setStatus(null); render(preserveScroll = background); msgs.mapNotNull { message -> message.id.toBigIntegerOrNull() }.maxOrNull()?.let { id -> afterRead?.invoke(c.id, id.toString()) } } }
+            runCatching { BackspaceApi.getMessages(auth, c.id, dm = c.type == "dm", channelOrigin = c.origin) }
+                .onSuccess {
+                    if (req == loadReq && ch?.id == c.id && token == auth) {
+                        msgs = it
+                        if (!background || !ChatAttachmentDraftPolicy.hasFailed(draftAttachments)) setStatus(null)
+                        render(preserveScroll = background)
+                        msgs.mapNotNull { message -> message.id.toBigIntegerOrNull() }.maxOrNull()?.let { id -> afterRead?.invoke(c.id, id.toString()) }
+                    }
+                }
                 .onFailure { if (req == loadReq && ch?.id == c.id && token == auth) { val m = it.message ?: act.getString(R.string.chat_load_messages_failed); setStatus(m); render(error = m, preserveScroll = background) } }
         }
     }
     private fun send() {
         val auth = token ?: return; val c = ch ?: return; if (!c.can(ChannelItem.SEND) || sending) return
-        val text = input.text.toString().trim(); if (text.isEmpty()) return
-        val req = ++sendReq; sending = true; syncChrome(c); setStatus(null)
+        val rawText = input.text.toString()
+        if (rawText.length > ChatAttachmentDraftPolicy.MAX_MESSAGE_LENGTH) {
+            setStatus(act.getString(R.string.chat_message_too_long, ChatAttachmentDraftPolicy.MAX_MESSAGE_LENGTH))
+            return
+        }
+        if (ChatAttachmentDraftPolicy.hasUploading(draftAttachments)) {
+            setStatus(act.getString(R.string.chat_attachment_wait_upload))
+            return
+        }
+        if (ChatAttachmentDraftPolicy.hasFailed(draftAttachments)) {
+            setStatus(act.getString(R.string.chat_attachment_fix_failed))
+            return
+        }
+        if (!ChatAttachmentDraftPolicy.canSendMessage(c, rawText, draftAttachments, sending)) return
+        val text = rawText.trim()
+        val attachmentIds = ChatAttachmentDraftPolicy.readyAttachmentIds(draftAttachments)
+        val req = ++sendReq; val gen = draftSessionGen; sending = true; syncChrome(c); setStatus(null)
         act.lifecycleScope.launch {
-            runCatching { BackspaceApi.sendMessage(auth, c.id, text, dm = c.type == "dm") }
-                .onSuccess { s -> if (req == sendReq && ch?.id == c.id && token == auth) { sending = false; input.text.clear(); if (msgs.none { it.id == s.id }) msgs = msgs + s; syncChrome(c); render() } }
-                .onFailure { if (req == sendReq && ch?.id == c.id && token == auth) { sending = false; syncChrome(c); setStatus(it.message ?: act.getString(R.string.chat_send_failed)) } }
+            runCatching {
+                BackspaceApi.sendMessage(
+                    token = auth,
+                    channelId = c.id,
+                    content = text,
+                    dm = c.type == "dm",
+                    attachmentIds = attachmentIds,
+                    channelOrigin = c.origin,
+                )
+            }
+                .onSuccess { s ->
+                    if (req == sendReq && gen == draftSessionGen && ch?.id == c.id && token == auth) {
+                        sending = false
+                        input.text.clear()
+                        draftAttachments.clear()
+                        if (msgs.none { it.id == s.id }) msgs = msgs + s
+                        syncChrome(c)
+                        render()
+                    }
+                }
+                .onFailure { err ->
+                    if (req == sendReq && gen == draftSessionGen && ch?.id == c.id && token == auth) {
+                        sending = false
+                        val errorCode = (err as? ApiHttpException)?.errorCode
+                        if (attachmentIds.isNotEmpty() && ChatAttachmentDraftPolicy.isAttachmentInvalidError(errorCode)) {
+                            val reuploadMsg = err.message?.takeIf { it.isNotBlank() }
+                                ?: act.getString(R.string.chat_attachment_reupload_required)
+                            for (i in draftAttachments.indices) {
+                                val d = draftAttachments[i]
+                                if (d.status == DraftAttachmentStatus.UPLOADED) {
+                                    draftAttachments[i] = d.copy(
+                                        status = DraftAttachmentStatus.FAILED,
+                                        uploaded = null,
+                                        tusUploadUrl = null,
+                                        canResume = false,
+                                        errorMessage = reuploadMsg,
+                                    )
+                                }
+                            }
+                        }
+                        syncChrome(c)
+                        setStatus(err.message ?: act.getString(R.string.chat_send_failed))
+                    }
+                }
         }
     }
     private data class ChatInvite(val name: String, val code: String?, val origin: String?, val memberCount: Int?, val instance: String?)
@@ -657,10 +1172,16 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
             configureMessageLinks(this)
         })
         if (message.edited) group.addView(act.label(act.getString(R.string.chat_edited), 11f, C_MUTED))
+        val downloadOrigin = runCatching {
+            TusAttachmentUploader.resolveOrigin(ch?.origin, BuildConfig.BASE_URL).toString()
+        }.getOrDefault(BuildConfig.BASE_URL)
         message.attachments.forEach { file ->
-            group.addView(act.actionBtn(act.getString(R.string.chat_download_attachment, file.originalName), C_SURF) {
-                enqueueChatAttachment(act, BuildConfig.BASE_URL, file.filename, file.originalName)
-            })
+            group.addView(
+                act.actionBtn(act.getString(R.string.chat_download_attachment, file.originalName), C_SURF) {
+                    enqueueChatAttachment(act, downloadOrigin, file.filename, file.originalName)
+                },
+                LayoutParams(-2, -2).apply { topMargin = act.dp(4) },
+            )
         }
     }
 

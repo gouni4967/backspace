@@ -183,6 +183,23 @@
     <string name="chat_read_only_banner">You cannot send messages in this channel</string>
     <string name="chat_send">Send</string>
     <string name="chat_sending">Sending</string>
+    <string name="chat_uploading">Uploading…</string>
+    <string name="chat_attach_file_desc">Attach files</string>
+    <string name="chat_attach_no_permission">You do not have permission to attach files in this channel</string>
+    <string name="chat_attach_picker_unavailable">Could not open the file picker</string>
+    <string name="chat_attachment_upload_failed">Failed to upload file</string>
+    <string name="chat_attachment_uploading_size_pct">%1$s · Uploading %2$d%%</string>
+    <string name="chat_attachment_uploading_pct">Uploading %1$d%%</string>
+    <string name="chat_attachment_ready_size">%1$s · Ready</string>
+    <string name="chat_attachment_ready">Ready</string>
+    <string name="chat_attachment_retry_desc">Retry uploading %1$s</string>
+    <string name="chat_attachment_cancel_desc">Cancel uploading %1$s</string>
+    <string name="chat_attachment_remove_desc">Remove attachment %1$s</string>
+    <string name="chat_attachment_session_reset">Session changed; cleared pending attachment uploads</string>
+    <string name="chat_attachment_wait_upload">Wait for file uploads to finish before sending</string>
+    <string name="chat_attachment_fix_failed">Retry or remove failed attachments before sending</string>
+    <string name="chat_attachment_reupload_required">Please re-upload the attachment</string>
+    <string name="chat_message_too_long">Messages cannot exceed %1$d characters</string>
     <string name="chat_voice_short">Voice</string>
     <string name="chat_voice_chat_title">%1$s · Chat</string>
     <string name="chat_input_hint">Message %1$s</string>
@@ -815,4 +832,13 @@
     <string name="api_upload_413">Image exceeds the server\'s maximum upload size.</string>
     <string name="api_upload_429">Too many upload requests. Please try again shortly.</string>
     <string name="api_upload_failed_http">Could not upload image (HTTP %1$d).</string>
+    <string name="api_attachment_origin_invalid">Invalid channel server origin.</string>
+    <string name="api_attachment_origin_mismatch">Cannot upload files to a channel on a different server origin.</string>
+    <string name="api_attachment_no_location">Server did not return a file upload URL.</string>
+    <string name="api_attachment_invalid_location">Invalid file upload URL.</string>
+    <string name="api_attachment_auth_required">Authentication is required.</string>
+    <string name="api_attachment_forbidden">You do not have permission to upload files.</string>
+    <string name="api_attachment_read_failed">Could not read the selected file.</string>
+    <string name="api_attachment_upload_failed_http">Could not upload file (HTTP %1$d).</string>
+    <string name="api_attachment_upload_invalid_response">Invalid file upload response from server.</string>
 </resources>

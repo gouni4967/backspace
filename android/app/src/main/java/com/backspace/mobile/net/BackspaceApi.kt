@@ -20,6 +20,12 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
+class ApiHttpException(
+    val statusCode: Int,
+    val errorCode: String?,
+    message: String,
+) : IOException(message)
+
 object BackspaceApi {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val baseUrl = BuildConfig.BASE_URL.trimEnd('/')
@@ -149,11 +155,15 @@ object BackspaceApi {
         httpClient.newCall(request).execute().use { response ->
             val text = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                val serverMsg = runCatching {
-                    val obj = JSONObject(text)
-                    obj.optString("error").ifBlank { obj.optString("message") }
-                }.getOrNull().orEmpty()
-                throw IOException(serverMsg.ifBlank { AppStrings.get(R.string.api_request_failed, response.code) })
+                val parsed = runCatching { JSONObject(text) }.getOrNull()
+                val serverMsg = parsed?.optString("error").orEmpty()
+                    .ifBlank { parsed?.optString("message").orEmpty() }
+                val errorCode = parsed?.optStr("code")
+                throw ApiHttpException(
+                    statusCode = response.code,
+                    errorCode = errorCode,
+                    message = serverMsg.ifBlank { AppStrings.get(R.string.api_request_failed, response.code) },
+                )
             }
             return text
         }
@@ -191,15 +201,136 @@ object BackspaceApi {
         } }
         com.backspace.mobile.data.SpaceDetail(cats, chs, members)
     }
-    suspend fun getMessages(token: String, channelId: String, limit: Int = 50, dm: Boolean = false): List<com.backspace.mobile.data.MessageItem> = withContext(Dispatchers.IO) {
-        val url = apiUrl(if (dm) "dm" else "channels", channelId, "messages").addQueryParameter("limit", limit.toString()).build()
+    data class PickedDocumentInfo(
+        val displayName: String,
+        val mimeType: String,
+        val sizeBytes: Long,
+    )
+
+    suspend fun getMessages(
+        token: String,
+        channelId: String,
+        limit: Int = 50,
+        dm: Boolean = false,
+        channelOrigin: String? = null,
+    ): List<com.backspace.mobile.data.MessageItem> = withContext(Dispatchers.IO) {
+        val origin = TusAttachmentUploader.requireAuthorizedOrigin(channelOrigin, baseUrl)
+        val url = apiUrlForOrigin(origin, if (dm) "dm" else "channels", channelId, "messages")
+            .addQueryParameter("limit", limit.toString())
+            .build()
         val arr = parseJsonArray(executeForBody(Request.Builder().url(url).header("Authorization", "Bearer $token").get().build()), "messages")
         buildList { for (i in 0 until arr.length()) parseMessage(arr.optJSONObject(i) ?: continue)?.let { add(it) } }
     }
-    suspend fun sendMessage(token: String, channelId: String, content: String, dm: Boolean = false): com.backspace.mobile.data.MessageItem = withContext(Dispatchers.IO) {
-        val body = JSONObject().put("content", content).toString().toRequestBody(jsonMediaType)
-        val req = Request.Builder().url(apiUrl(if (dm) "dm" else "channels", channelId, "messages").build()).header("Authorization", "Bearer $token").post(body).build()
+
+    suspend fun sendMessage(
+        token: String,
+        channelId: String,
+        content: String,
+        dm: Boolean = false,
+        attachmentIds: List<String> = emptyList(),
+        channelOrigin: String? = null,
+    ): com.backspace.mobile.data.MessageItem = withContext(Dispatchers.IO) {
+        val origin = TusAttachmentUploader.requireAuthorizedOrigin(channelOrigin, baseUrl)
+        val body = TusAttachmentUploader.buildMessagePayloadJson(content, attachmentIds).toRequestBody(jsonMediaType)
+        val req = Request.Builder()
+            .url(apiUrlForOrigin(origin, if (dm) "dm" else "channels", channelId, "messages").build())
+            .header("Authorization", "Bearer $token")
+            .post(body)
+            .build()
         parseMessage(JSONObject(executeForBody(req))) ?: throw IOException(AppStrings.get(R.string.api_message_invalid))
+    }
+
+    suspend fun inspectPickedDocument(
+        resolver: android.content.ContentResolver,
+        uri: android.net.Uri,
+    ): PickedDocumentInfo = withContext(Dispatchers.IO) {
+        var rawName: String? = null
+        var rawSize = -1L
+        runCatching {
+            resolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) rawName = cursor.getString(nameIdx)
+                    val sizeIdx = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) rawSize = cursor.getLong(sizeIdx)
+                }
+            }
+        }
+        if (rawSize < 0L) {
+            rawSize = runCatching {
+                resolver.openAssetFileDescriptor(uri, "r")?.use { it.length }
+            }.getOrNull()?.takeIf { it >= 0L } ?: -1L
+        }
+        if (rawSize < 0L) {
+            rawSize = countStreamBytes(resolver, uri)
+        }
+        val name = TusAttachmentUploader.sanitizeUploadFilename(rawName ?: uri.lastPathSegment)
+        val mime = TusAttachmentUploader.sanitizeMimeType(resolver.getType(uri))
+        PickedDocumentInfo(displayName = name, mimeType = mime, sizeBytes = rawSize)
+    }
+
+    private fun countStreamBytes(resolver: android.content.ContentResolver, uri: android.net.Uri): Long {
+        val stream = resolver.openInputStream(uri)
+            ?: throw IOException(AppStrings.get(R.string.api_attachment_read_failed))
+        val buf = ByteArray(32 * 1024)
+        var total = 0L
+        stream.use { input ->
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                total += read
+            }
+        }
+        return total
+    }
+
+    suspend fun uploadChatAttachment(
+        token: String,
+        resolver: android.content.ContentResolver,
+        uri: android.net.Uri,
+        displayName: String,
+        mimeType: String,
+        sizeBytes: Long,
+        channelOrigin: String? = null,
+        existingUploadUrl: String? = null,
+        onUploadCreated: (String) -> Unit = {},
+        onProgress: (uploadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+    ): com.backspace.mobile.data.UploadedAttachment {
+        val origin = TusAttachmentUploader.requireAuthorizedOrigin(channelOrigin, baseUrl)
+        val resolvedSize = if (sizeBytes >= 0L) sizeBytes else withContext(Dispatchers.IO) { countStreamBytes(resolver, uri) }
+        val source = object : UploadSource {
+            override val filename: String = displayName
+            override val mimeType: String = mimeType
+            override val sizeBytes: Long = resolvedSize
+            override fun openStream(): java.io.InputStream =
+                resolver.openInputStream(uri)
+                    ?: throw IOException(AppStrings.get(R.string.api_attachment_read_failed))
+        }
+        return TusAttachmentUploader.uploadStream(
+            client = httpClient,
+            origin = origin,
+            token = token,
+            source = source,
+            existingUploadUrl = existingUploadUrl,
+            onUploadCreated = onUploadCreated,
+            onProgress = onProgress,
+        )
+    }
+
+    suspend fun abortChatAttachmentUpload(
+        token: String,
+        uploadUrl: String,
+        channelOrigin: String? = null,
+    ) {
+        val origin = runCatching { TusAttachmentUploader.requireAuthorizedOrigin(channelOrigin, baseUrl) }.getOrNull()
+            ?: return
+        TusAttachmentUploader.deleteUpload(httpClient, uploadUrl, origin, token)
     }
     suspend fun getHomeFriends(token: String): List<com.backspace.mobile.HomeFriend> = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(apiUrl("social", "friends").build())
@@ -1137,6 +1268,8 @@ object BackspaceApi {
     )
 
     private fun apiUrl(vararg segs: String) = baseUrl.toHttpUrl().newBuilder().addPathSegment("api").apply { segs.forEach { addPathSegment(it) } }
+    private fun apiUrlForOrigin(origin: okhttp3.HttpUrl, vararg segs: String) =
+        origin.newBuilder().encodedPath("/").query(null).fragment(null).addPathSegment("api").apply { segs.forEach { addPathSegment(it) } }
     private fun parseMessage(o: JSONObject): com.backspace.mobile.data.MessageItem? {
         val id = o.optStr("id") ?: return null; val u = o.optJSONObject("user")
         val author = u?.optStr("displayName") ?: u?.optStr("username") ?: AppStrings.get(R.string.common_unknown)
@@ -1144,7 +1277,13 @@ object BackspaceApi {
         val attachments = (0 until (atts?.length() ?: 0)).mapNotNull { index ->
             val entry = atts?.optJSONObject(index) ?: return@mapNotNull null
             val filename = entry.optStr("filename") ?: return@mapNotNull null
-            com.backspace.mobile.data.ChatAttachment(filename, entry.optStr("originalName") ?: filename)
+            com.backspace.mobile.data.ChatAttachment(
+                filename = filename,
+                originalName = entry.optStr("originalName") ?: filename,
+                id = entry.optStr("id"),
+                size = entry.optLong("size", -1L),
+                mimetype = entry.optStr("mimetype"),
+            )
         }
         return com.backspace.mobile.data.MessageItem(
             id = id,

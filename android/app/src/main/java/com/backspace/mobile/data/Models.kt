@@ -15,11 +15,15 @@ data class CategoryItem(val id: String, val name: String, val position: Int = 0,
 data class ChannelItem(
     val id: String, val name: String, val type: String, val categoryId: String? = null,
     val position: Int = 0, val topic: String? = null, val myPermissions: String? = null,
+    val origin: String? = null,
 ) {
     val isText get() = type.equals("text", true)
+    val isDm get() = type.equals("dm", true)
     fun can(bit: Int) = myPermissions?.trim()?.toBigIntegerOrNull()?.let { it.signum() >= 0 && (it.testBit(0) || it.testBit(bit)) } == true
+    fun canAttachFiles(): Boolean = can(SEND) && (isDm || can(ATTACH_FILES))
     companion object {
         const val SEND = 10
+        const val ATTACH_FILES = 12
         const val HISTORY = 13
         const val CONNECT = 20
         const val SPEAK = 21
@@ -32,7 +36,21 @@ data class SpaceDetail(
     val channels: List<ChannelItem>,
     val members: List<SpaceMemberItem> = emptyList(),
 )
-data class ChatAttachment(val filename: String, val originalName: String)
+data class ChatAttachment(
+    val filename: String,
+    val originalName: String,
+    val id: String? = null,
+    val size: Long = -1L,
+    val mimetype: String? = null,
+)
+
+data class UploadedAttachment(
+    val id: String,
+    val filename: String,
+    val originalName: String,
+    val mimetype: String,
+    val size: Long,
+)
 
 data class MessageItem(
     val id: String,

@@ -490,6 +490,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        chatPane?.cancelDraftUploads()
+        if (::dmChat.isInitialized) dmChat.cancelDraftUploads()
         if (::activeVoicePane.isInitialized) activeVoicePane.dispose()
         super.onDestroy()
     }
@@ -518,6 +520,7 @@ class MainActivity : AppCompatActivity() {
             ChannelItem(id = group.id, name = group.name, type = "dm", myPermissions = "1"),
             profile = null,
             onRead = { channelId, messageId -> dmConnection.ack(channelId, messageId) },
+            isGroupDm = true,
         )
     }
 
@@ -560,6 +563,7 @@ class MainActivity : AppCompatActivity() {
                         ChannelItem(id = matched.id, name = profile?.name ?: matched.name, type = "dm", myPermissions = "1"),
                         profile = profile,
                         onRead = { channelId, messageId -> dmConnection.ack(channelId, messageId) },
+                        isGroupDm = matched.isGroup,
                     )
                 }
             }
@@ -1613,6 +1617,8 @@ class MainActivity : AppCompatActivity() {
         val tokenChanged = session?.token != updated.token
         session = updated; sessionStore.save(updated); userTitleText.text = updated.displayName
         if (tokenChanged) {
+            chatPane?.onSessionTokenChanged(updated.token)
+            if (::dmChat.isInitialized) dmChat.onSessionTokenChanged(updated.token)
             restartDmConnection()
             PushManager.syncRegistration(applicationContext, updated.token, force = true)
         }
