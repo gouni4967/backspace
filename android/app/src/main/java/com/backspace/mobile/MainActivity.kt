@@ -556,7 +556,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(8), 0, dp(6))
         }
 
-        val spacesHeader = android.widget.ImageView(this).apply {
+        spacesHeader = android.widget.ImageView(this).apply {
             setImageResource(R.mipmap.ic_backspace)
             contentDescription = "Backspace 친구 홈"
             isFocusable = true
