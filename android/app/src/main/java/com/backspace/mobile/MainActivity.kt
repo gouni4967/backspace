@@ -41,6 +41,7 @@ import com.backspace.mobile.net.BackspaceApi
 import com.backspace.mobile.push.ActiveConversationTracker
 import com.backspace.mobile.push.PushManager
 import com.backspace.mobile.voice.AppSoundPlayer
+import com.backspace.mobile.voice.ScreenShareQualityPreset
 import com.backspace.mobile.voice.VoiceParticipant
 import com.backspace.mobile.voice.VoicePhase
 import com.backspace.mobile.voice.VoiceScreenShareTile
@@ -60,6 +61,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingJoinChannel: ChannelItem? = null
     private var pendingScreenShareSessionId: Long = 0L
     private var pendingScreenShareIncludeAudio: Boolean = false
+    private var pendingScreenSharePreset: ScreenShareQualityPreset = ScreenShareQualityPreset.DEFAULT
     private var pendingNotificationTarget: PushNotificationTarget? = null
     private var notifOpenReqId = 0
     private var voiceState: VoiceUiState = VoiceUiState()
@@ -131,8 +133,10 @@ class MainActivity : AppCompatActivity() {
     ) { result ->
         val expectedSessionId = pendingScreenShareSessionId
         val includeDeviceAudio = pendingScreenShareIncludeAudio
+        val qualityPreset = pendingScreenSharePreset
         pendingScreenShareSessionId = 0L
         pendingScreenShareIncludeAudio = false
+        pendingScreenSharePreset = ScreenShareQualityPreset.DEFAULT
         val data = result.data
         if (result.resultCode != RESULT_OK || data == null) {
             android.widget.Toast.makeText(
@@ -163,6 +167,7 @@ class MainActivity : AppCompatActivity() {
             resultCode = result.resultCode,
             mediaProjectionData = data,
             includeDeviceAudio = includeDeviceAudio,
+            qualityPreset = qualityPreset,
         )
     }
 
@@ -1545,7 +1550,10 @@ class MainActivity : AppCompatActivity() {
         startVoiceJoin(channel)
     }
 
-    private fun requestStartScreenShare(includeDeviceAudio: Boolean = false) {
+    private fun requestStartScreenShare(
+        includeDeviceAudio: Boolean = false,
+        qualityPreset: ScreenShareQualityPreset = ScreenShareQualityPreset.DEFAULT,
+    ) {
         val currentState = VoiceStateStore.state.value
         if (currentState.phase != VoicePhase.CONNECTED || currentState.sessionId == 0L) return
         if (!currentState.localScreenShare.canShare) {
@@ -1565,14 +1573,17 @@ class MainActivity : AppCompatActivity() {
             ).show()
             return
         }
+        AppSettingsStore(this).update { it.copy(screenShareQualityPreset = qualityPreset.storageValue) }
         pendingScreenShareSessionId = currentState.sessionId
         pendingScreenShareIncludeAudio = includeDeviceAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        pendingScreenSharePreset = qualityPreset
         val launched = runCatching {
             screenCaptureConsentLauncher.launch(projectionManager.createScreenCaptureIntent())
         }.isSuccess
         if (!launched) {
             pendingScreenShareSessionId = 0L
             pendingScreenShareIncludeAudio = false
+            pendingScreenSharePreset = ScreenShareQualityPreset.DEFAULT
             android.widget.Toast.makeText(
                 this,
                 getString(R.string.screen_share_unavailable_device),
@@ -1610,6 +1621,7 @@ class MainActivity : AppCompatActivity() {
         val previousToken = session?.token
         pendingScreenShareSessionId = 0L
         pendingScreenShareIncludeAudio = false
+        pendingScreenSharePreset = ScreenShareQualityPreset.DEFAULT
         pendingNotificationTarget = null
         notifOpenReqId++
         PushManager.unregisterOnLogout(applicationContext, previousToken)

@@ -22,6 +22,7 @@ import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
+import com.backspace.mobile.data.AppSettingsStore
 import com.backspace.mobile.voice.DeviceAudioShareSupport
 import com.backspace.mobile.voice.LocalScreenShareAudioPhase
 import com.backspace.mobile.voice.LocalScreenSharePhase
@@ -29,6 +30,7 @@ import com.backspace.mobile.voice.LocalScreenShareState
 import com.backspace.mobile.voice.RemoteAudioMix
 import com.backspace.mobile.voice.RemoteAudioTrackType
 import com.backspace.mobile.voice.ScreenSharePolicy
+import com.backspace.mobile.voice.ScreenShareQualityPreset
 import com.backspace.mobile.voice.ScreenShareVideoState
 import com.backspace.mobile.voice.VoiceParticipant
 import com.backspace.mobile.voice.VoicePhase
@@ -45,7 +47,7 @@ internal class ActiveVoicePane(
     private val onVisibilityChanged: () -> Unit,
     private val onRemoteAudioMixChanged: (String, RemoteAudioTrackType, Int, Boolean) -> Unit,
     private val onEnterPip: (() -> Unit)? = null,
-    private val onRequestStartScreenShare: (Boolean) -> Unit = {},
+    private val onRequestStartScreenShare: (Boolean, ScreenShareQualityPreset) -> Unit = { _, _ -> },
     private val onStopScreenShare: () -> Unit = {},
     private val onToggleScreenShareAudio: (Boolean) -> Unit = {},
 ) : LinearLayout(act) {
@@ -123,8 +125,12 @@ internal class ActiveVoicePane(
         isFocusable = true
         setOnClickListener { onStopScreenShare() }
     }
-    private val localShareDetail = label(12f, COLOR_MUTED).apply {
+    private val localSharePresetText = label(11.5f, COLOR_LAVENDER, bold = true).apply {
         setPadding(0, dp(8), 0, 0)
+        visibility = GONE
+    }
+    private val localShareDetail = label(12f, COLOR_MUTED).apply {
+        setPadding(0, dp(6), 0, 0)
     }
     private val localShareAudioStatus = label(11.5f, COLOR_WARN).apply {
         setPadding(0, dp(6), 0, 0)
@@ -155,6 +161,7 @@ internal class ActiveVoicePane(
             addView(localShareStopBtn, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
         }
         addView(headerRow, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        addView(localSharePresetText, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(localShareDetail, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(localShareAudioStatus, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(localShareAudioToggleBtn, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
@@ -556,6 +563,8 @@ internal class ActiveVoicePane(
                 localShareBadge.setTextColor(Color.WHITE)
                 localShareBadge.background = rect(COLOR_DANGER, null, 8)
                 localShareTitle.text = act.getString(R.string.screen_share_active_title)
+                localSharePresetText.text = activePresetSummary(localShare.qualityPreset)
+                localSharePresetText.visibility = VISIBLE
                 localShareDetail.text = when (localShare.audioPhase) {
                     LocalScreenShareAudioPhase.ACTIVE -> act.getString(R.string.screen_share_active_detail_with_audio)
                     LocalScreenShareAudioPhase.STARTING -> act.getString(R.string.screen_share_active_detail_audio_starting)
@@ -609,6 +618,8 @@ internal class ActiveVoicePane(
                 localShareBadge.setTextColor(COLOR_LAVENDER)
                 localShareBadge.background = rect(COLOR_ACTIVE, COLOR_ACCENT, 8)
                 localShareTitle.text = act.getString(R.string.screen_share_starting_title)
+                localSharePresetText.text = activePresetSummary(localShare.qualityPreset)
+                localSharePresetText.visibility = VISIBLE
                 localShareDetail.text = act.getString(R.string.screen_share_starting_detail)
                 localShareAudioStatus.visibility = GONE
                 localShareAudioToggleBtn.visibility = GONE
@@ -616,6 +627,7 @@ internal class ActiveVoicePane(
             }
             LocalScreenSharePhase.IDLE -> {
                 localShareCard.visibility = GONE
+                localSharePresetText.visibility = GONE
                 localShareAudioStatus.visibility = GONE
                 localShareAudioToggleBtn.visibility = GONE
                 val msg = localShare.statusMessage?.takeIf { it.isNotBlank() }
@@ -635,23 +647,123 @@ internal class ActiveVoicePane(
         }
     }
 
+    private fun activePresetSummary(preset: ScreenShareQualityPreset): String = when (preset) {
+        ScreenShareQualityPreset.SMOOTH -> act.getString(R.string.screen_share_active_preset_smooth)
+        ScreenShareQualityPreset.ORIGINAL -> act.getString(R.string.screen_share_active_preset_original)
+    }
+
     private fun openScreenShareConfirmDialog() {
         dismissScreenShareConfirmDialog()
         val dialog = Dialog(act)
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
         val audioSupport = ScreenSharePolicy.deviceAudioShareSupport(Build.VERSION.SDK_INT)
         var optInDeviceAudio = false
+        var selectedPreset = ScreenShareQualityPreset.fromStorageValue(
+            AppSettingsStore(act).load().screenShareQualityPreset,
+        )
 
         val cancelBtn = dockButton { dialog.dismiss() }.also {
             styleDockButton(it, act.getString(R.string.common_cancel), COLOR_SURFACE, COLOR_TEXT, COLOR_STROKE, true)
         }
         val startBtn = dockButton {
             val includeAudio = audioSupport == DeviceAudioShareSupport.SUPPORTED_OPT_IN && optInDeviceAudio
+            val chosenPreset = selectedPreset
             dialog.dismiss()
-            onRequestStartScreenShare(includeAudio)
+            onRequestStartScreenShare(includeAudio, chosenPreset)
         }.also {
             styleDockButton(it, act.getString(R.string.screen_share_confirm_start), COLOR_ACCENT, Color.WHITE, null, true)
         }
+
+        class PresetOptionViews(
+            val preset: ScreenShareQualityPreset,
+            val container: LinearLayout,
+            val indicator: TextView,
+            val title: TextView,
+        )
+        val presetOptionViews = ArrayList<PresetOptionViews>(2)
+
+        fun updatePresetOptionStyles() {
+            presetOptionViews.forEach { option ->
+                val isChosen = option.preset == selectedPreset
+                option.container.isSelected = isChosen
+                option.container.background = rect(
+                    fill = if (isChosen) COLOR_ACTIVE else COLOR_CARD,
+                    stroke = if (isChosen) COLOR_ACCENT else COLOR_STROKE,
+                    radiusDp = 12,
+                    strokeDp = if (isChosen) 2 else 1,
+                )
+                option.indicator.text = if (isChosen) "●" else "○"
+                option.indicator.setTextColor(if (isChosen) COLOR_LAVENDER else COLOR_MUTED)
+                option.title.setTextColor(if (isChosen) COLOR_LAVENDER else COLOR_TEXT)
+            }
+        }
+
+        fun buildPresetOption(
+            preset: ScreenShareQualityPreset,
+            titleRes: Int,
+            descRes: Int,
+        ): LinearLayout {
+            val indicator = label(13f, COLOR_MUTED, bold = true)
+            val title = label(13f, COLOR_TEXT, bold = true).apply {
+                text = act.getString(titleRes)
+            }
+            val desc = label(11.5f, COLOR_MUTED).apply {
+                text = act.getString(descRes)
+                setPadding(0, dp(4), 0, 0)
+            }
+            val header = LinearLayout(act).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(indicator, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = dp(8) })
+                addView(title, LayoutParams(0, WRAP_CONTENT, 1f))
+            }
+            val optionBox = LinearLayout(act).apply {
+                orientation = VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                isClickable = true
+                isFocusable = true
+                contentDescription = "${act.getString(titleRes)}. ${act.getString(descRes)}"
+                addView(header, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                addView(desc, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+                setOnClickListener {
+                    selectedPreset = preset
+                    updatePresetOptionStyles()
+                }
+            }
+            presetOptionViews.add(PresetOptionViews(preset, optionBox, indicator, title))
+            return optionBox
+        }
+
+        val qualityBox = LinearLayout(act).apply {
+            orientation = VERTICAL
+            background = rect(COLOR_SURFACE, COLOR_STROKE, 12)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            addView(label(13f, COLOR_TEXT, bold = true).apply {
+                text = act.getString(R.string.screen_share_quality_title)
+            })
+            addView(label(11.5f, COLOR_MUTED).apply {
+                text = act.getString(R.string.screen_share_quality_hint)
+                setPadding(0, dp(4), 0, dp(10))
+            })
+            addView(
+                buildPresetOption(
+                    preset = ScreenShareQualityPreset.SMOOTH,
+                    titleRes = R.string.screen_share_quality_smooth_title,
+                    descRes = R.string.screen_share_quality_smooth_desc,
+                ),
+                LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) },
+            )
+            addView(
+                buildPresetOption(
+                    preset = ScreenShareQualityPreset.ORIGINAL,
+                    titleRes = R.string.screen_share_quality_original_title,
+                    descRes = R.string.screen_share_quality_original_desc,
+                ),
+                LayoutParams(MATCH_PARENT, WRAP_CONTENT),
+            )
+        }
+        updatePresetOptionStyles()
+
         val audioBox = LinearLayout(act).apply {
             orientation = VERTICAL
             background = rect(COLOR_SURFACE, COLOR_STROKE, 12)
@@ -700,6 +812,7 @@ internal class ActiveVoicePane(
                 text = act.getString(R.string.screen_share_confirm_body)
                 setPadding(0, dp(8), 0, dp(12))
             })
+            addView(qualityBox, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
             addView(audioBox, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(16) })
             val actionsRow = LinearLayout(act).apply {
                 orientation = HORIZONTAL
@@ -708,9 +821,13 @@ internal class ActiveVoicePane(
             }
             addView(actionsRow, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
+        val scrollWrapper = ScrollView(act).apply {
+            isFillViewport = false
+            addView(card, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
         val wrapper = FrameLayout(act).apply {
             setPadding(dp(16), dp(16), dp(16), dp(16))
-            addView(card, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER))
+            addView(scrollWrapper, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER))
         }
         dialog.setContentView(wrapper)
         dialog.window?.apply {

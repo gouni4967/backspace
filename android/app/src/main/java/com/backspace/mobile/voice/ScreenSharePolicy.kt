@@ -2,7 +2,12 @@ package com.backspace.mobile.voice
 
 import android.content.pm.ServiceInfo
 import android.os.Build
+import io.livekit.android.room.participant.VideoTrackPublishOptions
+import io.livekit.android.room.track.LocalVideoTrackOptions
 import io.livekit.android.room.track.Track
+import io.livekit.android.room.track.VideoCaptureParameter
+import io.livekit.android.room.track.VideoEncoding
+import livekit.org.webrtc.RtpParameters
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 import kotlin.math.max
@@ -13,15 +18,60 @@ enum class DeviceAudioShareSupport {
     UNSUPPORTED_ANDROID_VERSION,
 }
 
+enum class ScreenShareQualityPreset(
+    val storageValue: String,
+    val maxLongSidePx: Int,
+    val maxFps: Int,
+    val maxBitrateBps: Int,
+    val degradationPreference: RtpParameters.DegradationPreference,
+) {
+    SMOOTH(
+        storageValue = "smooth",
+        maxLongSidePx = 960,
+        maxFps = 24,
+        maxBitrateBps = 1_000_000,
+        degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE,
+    ),
+    ORIGINAL(
+        storageValue = "original",
+        maxLongSidePx = 1280,
+        maxFps = 30,
+        maxBitrateBps = 2_500_000,
+        degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION,
+    );
+
+    companion object {
+        val DEFAULT: ScreenShareQualityPreset = SMOOTH
+
+        fun fromStorageValue(value: String?): ScreenShareQualityPreset =
+            entries.firstOrNull { it.storageValue.equals(value?.trim(), ignoreCase = true) }
+                ?: DEFAULT
+    }
+}
+
 object ScreenSharePolicy {
-    const val DEFAULT_MAX_LONG_SIDE_PX = 1280
+    val DEFAULT_QUALITY_PRESET: ScreenShareQualityPreset = ScreenShareQualityPreset.DEFAULT
+    const val DEFAULT_MAX_LONG_SIDE_PX = 960
+    const val ORIGINAL_MAX_LONG_SIDE_PX = 1280
     const val MIN_DIMENSION_PX = 64
-    const val DEFAULT_FPS = 30
-    const val DEFAULT_MAX_BITRATE_BPS = 2_500_000
+    const val DEFAULT_FPS = 24
+    const val ORIGINAL_FPS = 30
+    const val DEFAULT_MAX_BITRATE_BPS = 1_000_000
+    const val ORIGINAL_MAX_BITRATE_BPS = 2_500_000
     const val SCREEN_SHARE_AUDIO_BITRATE_BPS = 96_000
     const val SCREEN_SHARE_AUDIO_TOKEN_PURPOSE = "screen_share_audio"
     const val SCREEN_SHARE_AUDIO_IDENTITY_SUFFIX = ":screen_share_audio"
     const val SCREEN_SHARE_AUDIO_METADATA_KIND = "screen_share_audio"
+
+    fun computeCaptureDimensions(
+        displayWidth: Int,
+        displayHeight: Int,
+        preset: ScreenShareQualityPreset,
+    ): Pair<Int, Int> = computeCaptureDimensions(
+        displayWidth = displayWidth,
+        displayHeight = displayHeight,
+        maxLongSide = preset.maxLongSidePx,
+    )
 
     fun computeCaptureDimensions(
         displayWidth: Int,
@@ -37,6 +87,45 @@ object ScreenSharePolicy {
         val scaledH = makeEven((safeH * scale).roundToInt().coerceAtLeast(MIN_DIMENSION_PX))
         return scaledW to scaledH
     }
+
+    fun captureParameterFor(
+        displayWidth: Int,
+        displayHeight: Int,
+        preset: ScreenShareQualityPreset = DEFAULT_QUALITY_PRESET,
+    ): VideoCaptureParameter {
+        val (captureW, captureH) = computeCaptureDimensions(displayWidth, displayHeight, preset)
+        return VideoCaptureParameter(
+            width = captureW,
+            height = captureH,
+            maxFps = preset.maxFps,
+            // ScreenCapturerAndroid renders VirtualDisplay directly at (captureW, captureH)
+            // and updates it on rotation via changeCaptureFormat; disabling SDK aspect-ratio
+            // crop avoids portrait/rotation cropping while RateLimitedScreenCapturer caps FPS.
+            adaptOutputToDimensions = false,
+        )
+    }
+
+    fun videoTrackOptionsFor(
+        displayWidth: Int,
+        displayHeight: Int,
+        preset: ScreenShareQualityPreset = DEFAULT_QUALITY_PRESET,
+    ): LocalVideoTrackOptions = LocalVideoTrackOptions(
+        isScreencast = true,
+        captureParams = captureParameterFor(displayWidth, displayHeight, preset),
+    )
+
+    fun videoPublishOptionsFor(
+        preset: ScreenShareQualityPreset = DEFAULT_QUALITY_PRESET,
+    ): VideoTrackPublishOptions = VideoTrackPublishOptions(
+        name = "screen_share",
+        videoEncoding = VideoEncoding(
+            maxBitrate = preset.maxBitrateBps,
+            maxFps = preset.maxFps,
+        ),
+        simulcast = false,
+        source = Track.Source.SCREEN_SHARE,
+        degradationPreference = preset.degradationPreference,
+    )
 
     private fun makeEven(value: Int): Int {
         val aligned = value and 1.inv()

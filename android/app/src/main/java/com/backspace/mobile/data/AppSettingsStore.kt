@@ -3,6 +3,7 @@ package com.backspace.mobile.data
 import android.content.Context
 import android.content.res.Configuration
 import android.os.LocaleList
+import com.backspace.mobile.voice.ScreenShareQualityPreset
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -19,6 +20,7 @@ data class AppSettings(
     val messageSoundAllChannels: Boolean = false,
     val cameraDeviceId: String? = null,
     val pipEnabled: Boolean = true,
+    val screenShareQualityPreset: String = AppSettingsStore.DEFAULT_SCREEN_SHARE_QUALITY_PRESET,
 )
 
 class AppSettingsStore(context: Context) {
@@ -37,6 +39,9 @@ class AppSettingsStore(context: Context) {
         messageSoundAllChannels = prefs.getBoolean(KEY_MESSAGE_SOUND_ALL_CHANNELS, false),
         cameraDeviceId = normalizeCameraDeviceId(prefs.getString(KEY_CAMERA_DEVICE_ID, null)),
         pipEnabled = prefs.getBoolean(KEY_PIP_ENABLED, true),
+        screenShareQualityPreset = normalizeScreenShareQualityPreset(
+            prefs.getString(KEY_SCREEN_SHARE_QUALITY_PRESET, DEFAULT_SCREEN_SHARE_QUALITY_PRESET)
+        ),
     )
 
     fun update(transform: (AppSettings) -> AppSettings): AppSettings {
@@ -49,6 +54,7 @@ class AppSettingsStore(context: Context) {
             outputRoute = normalizeOutputRoute(raw.outputRoute),
             soundEffectVolumePercent = normalizeVolume(raw.soundEffectVolumePercent),
             cameraDeviceId = normalizeCameraDeviceId(raw.cameraDeviceId),
+            screenShareQualityPreset = normalizeScreenShareQualityPreset(raw.screenShareQualityPreset),
         )
         prefs.edit()
             .putString(KEY_LANGUAGE, next.language)
@@ -63,6 +69,7 @@ class AppSettingsStore(context: Context) {
             .putBoolean(KEY_MESSAGE_SOUND_ALL_CHANNELS, next.messageSoundAllChannels)
             .putString(KEY_CAMERA_DEVICE_ID, next.cameraDeviceId)
             .putBoolean(KEY_PIP_ENABLED, next.pipEnabled)
+            .putString(KEY_SCREEN_SHARE_QUALITY_PRESET, next.screenShareQualityPreset)
             .apply()
         return next
     }
@@ -81,6 +88,9 @@ class AppSettingsStore(context: Context) {
         private const val KEY_MESSAGE_SOUND_ALL_CHANNELS = "message_sound_all_channels"
         private const val KEY_CAMERA_DEVICE_ID = "video_camera_device_id"
         private const val KEY_PIP_ENABLED = "video_pip_enabled"
+        private const val KEY_SCREEN_SHARE_QUALITY_PRESET = "screen_share_quality_preset"
+
+        const val DEFAULT_SCREEN_SHARE_QUALITY_PRESET = "smooth"
 
         const val LANG_KO = "ko"
         const val LANG_EN = "en"
@@ -129,6 +139,9 @@ class AppSettingsStore(context: Context) {
 
         fun normalizeCameraDeviceId(value: String?): String? =
             value?.trim()?.takeIf { it.isNotEmpty() }
+
+        fun normalizeScreenShareQualityPreset(value: String?): String =
+            ScreenShareQualityPreset.fromStorageValue(value).storageValue
 
         fun localizedContext(base: Context): Context {
             val locale = currentLocale(base)

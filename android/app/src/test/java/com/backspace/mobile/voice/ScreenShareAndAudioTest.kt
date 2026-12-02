@@ -1,10 +1,13 @@
 package com.backspace.mobile.voice
 
 import android.content.pm.ServiceInfo
+import com.backspace.mobile.data.AppSettingsStore
 import com.backspace.mobile.data.ChannelItem
 import io.livekit.android.room.track.Track
+import livekit.org.webrtc.RtpParameters
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -54,23 +57,171 @@ class ScreenShareAndAudioTest {
 
     @Test
     fun computeCaptureDimensions_scalesPortraitAndLandscapeToEvenDimensions() {
+        // Default smooth preset (~960px long edge)
         val (pw, ph) = ScreenSharePolicy.computeCaptureDimensions(1080, 2400)
-        assertEquals(576, pw)
-        assertEquals(1280, ph)
+        assertEquals(432, pw)
+        assertEquals(960, ph)
         assertEquals(0, pw % 2)
         assertEquals(0, ph % 2)
 
-        val (lw, lh) = ScreenSharePolicy.computeCaptureDimensions(2560, 1440)
-        assertEquals(1280, lw)
-        assertEquals(720, lh)
+        // Rotation preserves aspect ratio symmetrically
+        val (rotW, rotH) = ScreenSharePolicy.computeCaptureDimensions(2400, 1080, ScreenShareQualityPreset.SMOOTH)
+        assertEquals(960, rotW)
+        assertEquals(432, rotH)
 
-        val (oddW, oddH) = ScreenSharePolicy.computeCaptureDimensions(721, 1081)
+        val (lw, lh) = ScreenSharePolicy.computeCaptureDimensions(2560, 1440, ScreenShareQualityPreset.SMOOTH)
+        assertEquals(960, lw)
+        assertEquals(540, lh)
+
+        // Original preset retains 1280px long edge
+        val (origPw, origPh) = ScreenSharePolicy.computeCaptureDimensions(1080, 2400, ScreenShareQualityPreset.ORIGINAL)
+        assertEquals(576, origPw)
+        assertEquals(1280, origPh)
+        assertEquals(0, origPw % 2)
+        assertEquals(0, origPh % 2)
+
+        val (origLw, origLh) = ScreenSharePolicy.computeCaptureDimensions(2560, 1440, ScreenShareQualityPreset.ORIGINAL)
+        assertEquals(1280, origLw)
+        assertEquals(720, origLh)
+
+        val (oddW, oddH) = ScreenSharePolicy.computeCaptureDimensions(721, 1081, ScreenShareQualityPreset.ORIGINAL)
         assertEquals(720, oddW)
         assertEquals(1080, oddH)
 
         val (smallW, smallH) = ScreenSharePolicy.computeCaptureDimensions(10, 20)
         assertEquals(64, smallW)
         assertEquals(64, smallH)
+    }
+
+    @Test
+    fun screenShareQualityPresets_defaultsLimitsAndStorageNormalization() {
+        assertEquals(ScreenShareQualityPreset.SMOOTH, ScreenShareQualityPreset.DEFAULT)
+        assertEquals(ScreenShareQualityPreset.SMOOTH, ScreenSharePolicy.DEFAULT_QUALITY_PRESET)
+
+        assertEquals(960, ScreenShareQualityPreset.SMOOTH.maxLongSidePx)
+        assertEquals(24, ScreenShareQualityPreset.SMOOTH.maxFps)
+        assertEquals(1_000_000, ScreenShareQualityPreset.SMOOTH.maxBitrateBps)
+        assertEquals(
+            RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE,
+            ScreenShareQualityPreset.SMOOTH.degradationPreference,
+        )
+
+        assertEquals(1280, ScreenShareQualityPreset.ORIGINAL.maxLongSidePx)
+        assertEquals(30, ScreenShareQualityPreset.ORIGINAL.maxFps)
+        assertEquals(2_500_000, ScreenShareQualityPreset.ORIGINAL.maxBitrateBps)
+        assertEquals(
+            RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION,
+            ScreenShareQualityPreset.ORIGINAL.degradationPreference,
+        )
+
+        assertEquals(ScreenShareQualityPreset.SMOOTH, ScreenShareQualityPreset.fromStorageValue(null))
+        assertEquals(ScreenShareQualityPreset.SMOOTH, ScreenShareQualityPreset.fromStorageValue(""))
+        assertEquals(ScreenShareQualityPreset.SMOOTH, ScreenShareQualityPreset.fromStorageValue("unknown"))
+        assertEquals(ScreenShareQualityPreset.SMOOTH, ScreenShareQualityPreset.fromStorageValue("smooth"))
+        assertEquals(ScreenShareQualityPreset.ORIGINAL, ScreenShareQualityPreset.fromStorageValue("original"))
+        assertEquals(ScreenShareQualityPreset.ORIGINAL, ScreenShareQualityPreset.fromStorageValue(" ORIGINAL "))
+
+        assertEquals("smooth", AppSettingsStore.normalizeScreenShareQualityPreset(null))
+        assertEquals("smooth", AppSettingsStore.normalizeScreenShareQualityPreset("invalid"))
+        assertEquals("original", AppSettingsStore.normalizeScreenShareQualityPreset("original"))
+    }
+
+    @Test
+    fun screenShareSdkOptions_enforceCaptureAndPublishLimitsPerPreset() {
+        val smoothTrackOpts = ScreenSharePolicy.videoTrackOptionsFor(1080, 2400, ScreenShareQualityPreset.SMOOTH)
+        assertTrue(smoothTrackOpts.isScreencast)
+        assertEquals(432, smoothTrackOpts.captureParams.width)
+        assertEquals(960, smoothTrackOpts.captureParams.height)
+        assertEquals(24, smoothTrackOpts.captureParams.maxFps)
+        assertFalse(smoothTrackOpts.captureParams.adaptOutputToDimensions)
+
+        val smoothPubOpts = ScreenSharePolicy.videoPublishOptionsFor(ScreenShareQualityPreset.SMOOTH)
+        assertEquals("screen_share", smoothPubOpts.name)
+        assertFalse(smoothPubOpts.simulcast)
+        assertEquals(Track.Source.SCREEN_SHARE, smoothPubOpts.source)
+        assertNotNull(smoothPubOpts.videoEncoding)
+        assertEquals(1_000_000, smoothPubOpts.videoEncoding?.maxBitrate)
+        assertEquals(24, smoothPubOpts.videoEncoding?.maxFps)
+        assertEquals(
+            RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE,
+            smoothPubOpts.degradationPreference,
+        )
+
+        val origTrackOpts = ScreenSharePolicy.videoTrackOptionsFor(2560, 1440, ScreenShareQualityPreset.ORIGINAL)
+        assertTrue(origTrackOpts.isScreencast)
+        assertEquals(1280, origTrackOpts.captureParams.width)
+        assertEquals(720, origTrackOpts.captureParams.height)
+        assertEquals(30, origTrackOpts.captureParams.maxFps)
+        assertFalse(origTrackOpts.captureParams.adaptOutputToDimensions)
+
+        val origPubOpts = ScreenSharePolicy.videoPublishOptionsFor(ScreenShareQualityPreset.ORIGINAL)
+        assertEquals("screen_share", origPubOpts.name)
+        assertFalse(origPubOpts.simulcast)
+        assertEquals(Track.Source.SCREEN_SHARE, origPubOpts.source)
+        assertEquals(2_500_000, origPubOpts.videoEncoding?.maxBitrate)
+        assertEquals(30, origPubOpts.videoEncoding?.maxFps)
+        assertEquals(
+            RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION,
+            origPubOpts.degradationPreference,
+        )
+    }
+
+    @Test
+    fun frameRateLimiter_enforces24And30FpsAcrossRefreshRatesAndIdleGaps() {
+        // 60Hz input capped to 24fps over 2 seconds -> 48 frames
+        val limiter60To24 = ScreenShareFrameRateLimiter(24)
+        var accepted60To24 = 0
+        for (i in 0 until 120) {
+            val tsNs = (i * 1_000_000_000L) / 60L
+            if (limiter60To24.shouldAccept(tsNs)) accepted60To24++
+        }
+        assertEquals(48, accepted60To24)
+
+        // 120Hz input capped to 24fps over 2 seconds -> 48 frames
+        val limiter120To24 = ScreenShareFrameRateLimiter(24)
+        var accepted120To24 = 0
+        for (i in 0 until 240) {
+            val tsNs = (i * 1_000_000_000L) / 120L
+            if (limiter120To24.shouldAccept(tsNs)) accepted120To24++
+        }
+        assertEquals(48, accepted120To24)
+
+        // 90Hz input capped to 24fps over 2 seconds -> 48 frames
+        val limiter90To24 = ScreenShareFrameRateLimiter(24)
+        var accepted90To24 = 0
+        for (i in 0 until 180) {
+            val tsNs = (i * 1_000_000_000L) / 90L
+            if (limiter90To24.shouldAccept(tsNs)) accepted90To24++
+        }
+        assertEquals(48, accepted90To24)
+
+        // 60Hz input with +/-1ms vsync jitter capped to 30fps over 2 seconds -> 60 frames (no drop to 20fps)
+        val limiter60To30 = ScreenShareFrameRateLimiter(30)
+        var accepted60To30 = 0
+        for (i in 0 until 120) {
+            val jitterNs = if (i % 2 == 0) -1_000_000L else 1_000_000L
+            val tsNs = ((i * 1_000_000_000L) / 60L + jitterNs).coerceAtLeast(0L)
+            if (limiter60To30.shouldAccept(tsNs)) accepted60To30++
+        }
+        assertEquals(60, accepted60To30)
+
+        // Static screen pause (3 seconds idle) -> immediate accept on resume, no catch-up burst
+        val idleLimiter = ScreenShareFrameRateLimiter(24)
+        assertTrue(idleLimiter.shouldAccept(1_000_000_000L))
+        assertTrue(idleLimiter.shouldAccept(4_000_000_000L))
+        assertFalse(idleLimiter.shouldAccept(4_016_666_666L))
+        assertFalse(idleLimiter.shouldAccept(4_033_333_333L))
+        assertTrue(idleLimiter.shouldAccept(4_050_000_000L))
+
+        // Backwards clock jump recovers immediately instead of stalling
+        val jumpLimiter = ScreenShareFrameRateLimiter(24)
+        assertTrue(jumpLimiter.shouldAccept(10_000_000_000L))
+        assertTrue(jumpLimiter.shouldAccept(1_000_000_000L))
+        assertFalse(jumpLimiter.shouldAccept(1_016_000_000L))
+
+        // Dynamic FPS update
+        jumpLimiter.updateMaxFps(30)
+        assertEquals(30, jumpLimiter.currentMaxFps())
     }
 
     @Test

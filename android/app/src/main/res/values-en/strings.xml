@@ -424,6 +424,14 @@
     <string name="screen_share_confirm_title">Start Screen Share</string>
     <string name="screen_share_confirm_body">After Android system confirmation, your screen will be shared as a video track (SCREEN_SHARE). Your microphone stays independent and controlled by Mute/Unmute.</string>
     <string name="screen_share_confirm_start">Continue</string>
+    <string name="screen_share_quality_title">Screen share quality</string>
+    <string name="screen_share_quality_hint">Choose before starting. To switch quality later, stop and start screen sharing again.</string>
+    <string name="screen_share_quality_smooth_title">Smooth (Default)</string>
+    <string name="screen_share_quality_smooth_desc">Up to 960px · 24fps · max 1 Mbps · favors smooth framerate under congestion</string>
+    <string name="screen_share_quality_original_title">Original</string>
+    <string name="screen_share_quality_original_desc">Up to 1280px · 30fps · max 2.5 Mbps · favors resolution clarity</string>
+    <string name="screen_share_active_preset_smooth">Quality: Smooth (up to 960px · 24fps · 1 Mbps)</string>
+    <string name="screen_share_active_preset_original">Quality: Original (up to 1280px · 30fps · 2.5 Mbps)</string>
     <string name="screen_share_audio_limit_title">Internal Device Audio Notice</string>
     <string name="screen_share_audio_limit_old_android">Android 10 or higher is required for internal playback capture. Only screen video will be shared and no device audio will be captured.</string>
     <string name="screen_share_audio_opt_in_label">Share internal device audio</string>

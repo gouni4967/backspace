@@ -40,7 +40,6 @@ import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.renderer.TextureViewRenderer
 import io.livekit.android.room.Room
-import io.livekit.android.room.participant.VideoTrackPublishOptions
 import io.livekit.android.room.track.CameraPosition
 import io.livekit.android.room.track.LocalAudioTrack
 import io.livekit.android.room.track.LocalAudioTrackOptions
@@ -50,10 +49,7 @@ import io.livekit.android.room.track.RemoteAudioTrack
 import io.livekit.android.room.track.RemoteTrackPublication
 import io.livekit.android.room.track.RemoteVideoTrack
 import io.livekit.android.room.track.Track
-import io.livekit.android.room.track.VideoCaptureParameter
-import io.livekit.android.room.track.VideoEncoding
 import livekit.org.webrtc.RendererCommon
-import livekit.org.webrtc.RtpParameters
 import livekit.org.webrtc.ScreenCapturerAndroid
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -112,9 +108,10 @@ class VoiceSessionService : Service() {
     private var mediaProjectionForegroundActive: Boolean = false
 
     private var localScreenShareTrack: LocalVideoTrack? = null
-    private var localScreenCapturer: ScreenCapturerAndroid? = null
+    private var localScreenCapturer: RateLimitedScreenCapturer? = null
     private var localScreenShareTrackSid: String? = null
     private var localScreenSharePhase: LocalScreenSharePhase = LocalScreenSharePhase.IDLE
+    private var localScreenSharePreset: ScreenShareQualityPreset = ScreenShareQualityPreset.DEFAULT
     private var localScreenShareStatusMessage: String? = null
     private var localScreenShareIsError: Boolean = false
     private var localScreenShareGeneration: Long = 0L
@@ -256,6 +253,9 @@ class VoiceSessionService : Service() {
                 val resultCode = intent.getIntExtra(EXTRA_MEDIA_PROJECTION_RESULT_CODE, Activity.RESULT_CANCELED)
                 val requestedSessionId = intent.getLongExtra(EXTRA_SESSION_ID, 0L)
                 val includeDeviceAudio = intent.getBooleanExtra(EXTRA_INCLUDE_DEVICE_AUDIO, false)
+                val qualityPreset = ScreenShareQualityPreset.fromStorageValue(
+                    intent.getStringExtra(EXTRA_QUALITY_PRESET),
+                )
                 val data = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(EXTRA_MEDIA_PROJECTION_DATA, Intent::class.java)
                 } else {
@@ -263,7 +263,7 @@ class VoiceSessionService : Service() {
                     intent.getParcelableExtra(EXTRA_MEDIA_PROJECTION_DATA)
                 }
                 if (resultCode == Activity.RESULT_OK && data != null) {
-                    startLocalScreenShare(resultCode, data, requestedSessionId, includeDeviceAudio)
+                    startLocalScreenShare(resultCode, data, requestedSessionId, includeDeviceAudio, qualityPreset)
                 }
             }
 
@@ -1259,6 +1259,7 @@ class VoiceSessionService : Service() {
         canShare = isLocalScreenShareAllowed(lkRoom),
         statusMessage = localScreenShareStatusMessage,
         isError = localScreenShareIsError,
+        qualityPreset = localScreenSharePreset,
         audioPhase = localScreenShareAudioPhase,
         audioTrackSid = localScreenShareAudioTrackSid,
         audioStatusMessage = localScreenShareAudioStatusMessage,
@@ -1282,9 +1283,9 @@ class VoiceSessionService : Service() {
         runCatching { ws.send(payload) }
     }
 
-    private fun readCurrentCaptureDimensions(): Pair<Int, Int> {
+    private fun readCurrentDisplayDimensions(): Pair<Int, Int> {
         val wm = getSystemService(WindowManager::class.java)
-        val raw = runCatching {
+        return runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && wm != null) {
                 val bounds = wm.maximumWindowMetrics.bounds
                 bounds.width() to bounds.height()
@@ -1299,21 +1300,25 @@ class VoiceSessionService : Service() {
         }.getOrElse {
             resources.displayMetrics.widthPixels to resources.displayMetrics.heightPixels
         }
-        return ScreenSharePolicy.computeCaptureDimensions(raw.first, raw.second)
     }
 
-    private fun startScreenOrientationObserver(gen: Long) {
+    private fun readCurrentCaptureDimensions(preset: ScreenShareQualityPreset): Pair<Int, Int> {
+        val raw = readCurrentDisplayDimensions()
+        return ScreenSharePolicy.computeCaptureDimensions(raw.first, raw.second, preset)
+    }
+
+    private fun startScreenOrientationObserver(gen: Long, preset: ScreenShareQualityPreset) {
         stopScreenOrientationObserver()
         val listener = object : OrientationEventListener(applicationContext) {
             override fun onOrientationChanged(orientation: Int) {
                 if (orientation == ORIENTATION_UNKNOWN) return
                 if (localScreenShareGeneration != gen || localScreenSharePhase != LocalScreenSharePhase.ACTIVE) return
                 val capturer = localScreenCapturer ?: return
-                val nextDims = readCurrentCaptureDimensions()
+                val nextDims = readCurrentCaptureDimensions(preset)
                 if (nextDims == lastCaptureDims) return
                 lastCaptureDims = nextDims
                 runCatching {
-                    capturer.changeCaptureFormat(nextDims.first, nextDims.second, ScreenSharePolicy.DEFAULT_FPS)
+                    capturer.changeCaptureFormat(nextDims.first, nextDims.second, preset.maxFps)
                 }
             }
         }
@@ -1333,6 +1338,7 @@ class VoiceSessionService : Service() {
         permissionData: Intent,
         requestedSessionId: Long,
         includeDeviceAudio: Boolean = false,
+        qualityPreset: ScreenShareQualityPreset = ScreenShareQualityPreset.DEFAULT,
     ) {
         val lkRoom = room ?: return
         val sessionId = activeSessionId
@@ -1359,6 +1365,7 @@ class VoiceSessionService : Service() {
         val wantDeviceAudio = includeDeviceAudio && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
         val gen = ++localScreenShareGeneration
         localScreenSharePhase = LocalScreenSharePhase.STARTING
+        localScreenSharePreset = qualityPreset
         localScreenShareStatusMessage = null
         localScreenShareIsError = false
         localScreenShareAudioPhase = if (wantDeviceAudio) {
@@ -1372,7 +1379,7 @@ class VoiceSessionService : Service() {
 
         screenShareJob = serviceScope.launch {
             var createdTrack: LocalVideoTrack? = null
-            var createdCapturer: ScreenCapturerAndroid? = null
+            var createdCapturer: RateLimitedScreenCapturer? = null
             try {
                 if (room !== lkRoom || activeSessionId != sessionId || localScreenShareGeneration != gen) {
                     return@launch
@@ -1399,18 +1406,13 @@ class VoiceSessionService : Service() {
                     }
                 }
 
-                val capturer = ScreenCapturerAndroid(permissionData, projectionCallback)
+                val rawCapturer = ScreenCapturerAndroid(permissionData, projectionCallback)
+                val capturer = RateLimitedScreenCapturer(rawCapturer, qualityPreset.maxFps)
                 createdCapturer = capturer
-                val (captureW, captureH) = readCurrentCaptureDimensions()
-                val captureParams = VideoCaptureParameter(
-                    width = captureW,
-                    height = captureH,
-                    maxFps = ScreenSharePolicy.DEFAULT_FPS,
-                )
-                val trackOptions = LocalVideoTrackOptions(
-                    isScreencast = true,
-                    captureParams = captureParams,
-                )
+                val (displayW, displayH) = readCurrentDisplayDimensions()
+                val trackOptions = ScreenSharePolicy.videoTrackOptionsFor(displayW, displayH, qualityPreset)
+                val captureW = trackOptions.captureParams.width
+                val captureH = trackOptions.captureParams.height
                 val track = lkRoom.localParticipant.createVideoTrack(
                     name = "screen_share",
                     capturer = capturer,
@@ -1425,16 +1427,7 @@ class VoiceSessionService : Service() {
                 track.startCapture()
                 lkRoom.localParticipant.publishVideoTrack(
                     track = track,
-                    options = VideoTrackPublishOptions(
-                        name = "screen_share",
-                        videoEncoding = VideoEncoding(
-                            maxBitrate = ScreenSharePolicy.DEFAULT_MAX_BITRATE_BPS,
-                            maxFps = ScreenSharePolicy.DEFAULT_FPS,
-                        ),
-                        simulcast = false,
-                        source = Track.Source.SCREEN_SHARE,
-                        degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION,
-                    ),
+                    options = ScreenSharePolicy.videoPublishOptionsFor(qualityPreset),
                 )
 
                 if (room !== lkRoom || activeSessionId != sessionId || localScreenShareGeneration != gen) {
@@ -1451,7 +1444,7 @@ class VoiceSessionService : Service() {
                 localScreenSharePhase = LocalScreenSharePhase.ACTIVE
                 localScreenShareStatusMessage = null
                 localScreenShareIsError = false
-                startScreenOrientationObserver(gen)
+                startScreenOrientationObserver(gen, qualityPreset)
                 sendVoiceStatus()
                 updateNotification(activeChannelName.orEmpty(), currentNotificationStatusText())
                 refreshRoomState(lkRoom)
@@ -1489,6 +1482,7 @@ class VoiceSessionService : Service() {
                     lastCaptureDims = null
                     stopScreenOrientationObserver()
                     localScreenSharePhase = LocalScreenSharePhase.IDLE
+                    localScreenSharePreset = ScreenShareQualityPreset.DEFAULT
                     localScreenShareIsError = true
                     localScreenShareStatusMessage = formatScreenShareStartError(e)
                     demoteMediaProjectionForegroundIfNeeded()
@@ -1539,7 +1533,7 @@ class VoiceSessionService : Service() {
         lkRoom: Room,
         sessionId: Long,
         shareGen: Long,
-        capturer: ScreenCapturerAndroid,
+        capturer: RateLimitedScreenCapturer,
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         val token = activeToken
@@ -1698,7 +1692,7 @@ class VoiceSessionService : Service() {
     private fun cleanupLocalScreenShareTrack(
         lkRoom: Room?,
         track: LocalVideoTrack?,
-        capturer: ScreenCapturerAndroid?,
+        capturer: RateLimitedScreenCapturer?,
     ) {
         if (track != null) {
             if (lkRoom != null) {
@@ -1767,6 +1761,7 @@ class VoiceSessionService : Service() {
         val currentRoom = room
         val wasActiveOrStarting = localScreenSharePhase != LocalScreenSharePhase.IDLE || track != null || capturer != null
         localScreenSharePhase = LocalScreenSharePhase.IDLE
+        localScreenSharePreset = ScreenShareQualityPreset.DEFAULT
         localScreenShareStatusMessage = reasonMessage
         localScreenShareIsError = isError
 
@@ -2113,6 +2108,7 @@ class VoiceSessionService : Service() {
         const val EXTRA_MEDIA_PROJECTION_DATA = "media_projection_data"
         const val EXTRA_SESSION_ID = "session_id"
         const val EXTRA_INCLUDE_DEVICE_AUDIO = "include_device_audio"
+        const val EXTRA_QUALITY_PRESET = "quality_preset"
 
         fun join(
             context: Context,
@@ -2143,6 +2139,7 @@ class VoiceSessionService : Service() {
             resultCode: Int,
             mediaProjectionData: Intent,
             includeDeviceAudio: Boolean = false,
+            qualityPreset: ScreenShareQualityPreset = ScreenShareQualityPreset.DEFAULT,
         ) {
             val intent = Intent(context, VoiceSessionService::class.java).apply {
                 action = ACTION_START_SCREEN_SHARE
@@ -2150,6 +2147,7 @@ class VoiceSessionService : Service() {
                 putExtra(EXTRA_MEDIA_PROJECTION_RESULT_CODE, resultCode)
                 putExtra(EXTRA_MEDIA_PROJECTION_DATA, mediaProjectionData)
                 putExtra(EXTRA_INCLUDE_DEVICE_AUDIO, includeDeviceAudio)
+                putExtra(EXTRA_QUALITY_PRESET, qualityPreset.storageValue)
             }
             context.startService(intent)
         }

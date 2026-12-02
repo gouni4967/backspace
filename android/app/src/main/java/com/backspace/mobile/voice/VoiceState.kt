@@ -45,6 +45,7 @@ data class LocalScreenShareState(
     val canShare: Boolean = true,
     val statusMessage: String? = null,
     val isError: Boolean = false,
+    val qualityPreset: ScreenShareQualityPreset = ScreenShareQualityPreset.DEFAULT,
     val audioPhase: LocalScreenShareAudioPhase = LocalScreenShareAudioPhase.OFF,
     val audioTrackSid: String? = null,
     val audioStatusMessage: String? = null,
