@@ -441,7 +441,7 @@ class ChatAttachmentsTest {
                     ex.sendResponseHeaders(404, -1)
                 }
                 ex.requestMethod == "PATCH" && ex.requestURI.path.startsWith("/api/files/up-resume-") -> {
-                    val off = ex.requestHeaders.get("Upload-Offset").toLong()
+                    val off = requireNotNull(ex.requestHeaders.get("Upload-Offset")).toLong()
                     val chunk = ex.requestBody.readBytes()
                     if (off == 1024L && failSecondPatch.compareAndSet(true, false)) {
                         val err = """{"error":"Temporary upstream failure"}""".toByteArray(Charsets.UTF_8)
