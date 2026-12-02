@@ -15,6 +15,8 @@ permissions:
 
 jobs:
   build-debug:
+    outputs:
+      signed_id: ${{ steps.signed_upload.outputs.artifact-id }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -73,9 +75,31 @@ jobs:
             --out signed/backspace-firebase-preview.apk app/build/outputs/apk/release/app-release-unsigned.apk
           "$signer" verify signed/backspace-firebase-preview.apk
       - name: Upload signed Firebase validation APK
+        id: signed_upload
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/mobile-settings-check'
         uses: actions/upload-artifact@v4
         with:
           name: backspace-firebase-validation-apk
           path: android/signed/backspace-firebase-preview.apk
           if-no-files-found: error
+
+  publish-android:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/mobile-settings-check'
+    needs: build-debug
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.build-debug.outputs.signed_id }}
+          path: signed
+          merge-multiple: true
+      - name: Publish signed 0.1.21 APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mv signed/backspace-firebase-preview.apk signed/backspace-android-22.apk
+          gh release upload android-latest signed/backspace-android-22.apk

@@ -685,7 +685,7 @@ class MainActivity : AppCompatActivity() {
         }
         val channelPane = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg(COLOR_CARD, 22).apply { setStroke(dp(1).coerceAtLeast(1), COLOR_PANE_BORDER) }
+            background = roundedBg(COLOR_CARD, 22).apply { setStroke(dp(1).coerceAtLeast(1), Color.parseColor("#383846")) }
             setPadding(dp(14), dp(14), dp(14), dp(6))
             addView(spaceTitle, LinearLayout.LayoutParams(MATCH, WRAP))
             addView(statusBannerText, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) })
