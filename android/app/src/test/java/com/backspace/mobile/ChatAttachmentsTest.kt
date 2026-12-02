@@ -67,9 +67,9 @@ class ChatAttachmentsTest {
             .apply { if (responseBody.size() > 0) setBody(Buffer().write(responseBody.toByteArray())) }
     }
 
-    private fun withTestServer(
+    private suspend fun withTestServer(
         handler: (TestExchange) -> Unit,
-        block: (baseUrl: String) -> Unit,
+        block: suspend (baseUrl: String) -> Unit,
     ) {
         MockWebServer().use { server ->
             server.dispatcher = object : Dispatcher() {
