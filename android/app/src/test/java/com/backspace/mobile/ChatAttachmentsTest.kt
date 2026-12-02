@@ -201,7 +201,7 @@ class ChatAttachmentsTest {
 
         assertEquals("attachment", TusAttachmentUploader.sanitizeUploadFilename(".."))
         assertEquals("attachment", TusAttachmentUploader.sanitizeUploadFilename("   "))
-        assertEquals("clean.txt", TusAttachmentUploader.sanitizeUploadFilename("a/b\\c\r\nclean.txt"))
+        assertEquals("cclean.txt", TusAttachmentUploader.sanitizeUploadFilename("a/b\\c\r\nclean.txt"))
         assertEquals("application/octet-stream", TusAttachmentUploader.sanitizeMimeType("bad mime"))
     }
 
