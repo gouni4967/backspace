@@ -8,21 +8,33 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioFormat
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.backspace.mobile.MainActivity
 import com.backspace.mobile.R
+import com.backspace.mobile.data.AppSettings
+import com.backspace.mobile.data.AppSettingsStore
 import com.backspace.mobile.net.BackspaceApi
+import com.twilio.audioswitch.AudioDevice
+import io.livekit.android.AudioOptions
 import io.livekit.android.LiveKit
+import io.livekit.android.LiveKitOverrides
+import io.livekit.android.RoomOptions
+import io.livekit.android.audio.AudioBufferCallback
+import io.livekit.android.audio.AudioSwitchHandler
 import io.livekit.android.events.DisconnectReason
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.renderer.TextureViewRenderer
 import io.livekit.android.room.Room
+import io.livekit.android.room.track.LocalAudioTrack
+import io.livekit.android.room.track.LocalAudioTrackOptions
 import io.livekit.android.room.track.RemoteAudioTrack
 import io.livekit.android.room.track.RemoteTrackPublication
 import io.livekit.android.room.track.RemoteVideoTrack
@@ -43,6 +55,10 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.math.sqrt
 
 class VoiceSessionService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -55,6 +71,7 @@ class VoiceSessionService : Service() {
     )
 
     private lateinit var volumeStore: VoiceVolumeStore
+    private lateinit var settingsStore: AppSettingsStore
 
     private class WsAuthRejectedException(message: String) : IllegalStateException(message)
 
@@ -64,6 +81,9 @@ class VoiceSessionService : Service() {
     private var roomEventsJob: Job? = null
     private var webSocket: WebSocket? = null
     private var room: Room? = null
+    private var audioSwitchHandler: AudioSwitchHandler? = null
+    private var appliedAudioOptions: LocalAudioTrackOptions? = null
+    @Volatile private var currentInputGain: Float = 1f
     private var activeSessionId: Long = 0L
     private var activeToken: String? = null
     private var activeChannelId: String? = null
@@ -78,9 +98,80 @@ class VoiceSessionService : Service() {
     private val failedTrackReasons = HashMap<String, String>()
     private val attachedRenderers = LinkedHashMap<TextureViewRenderer, BoundRenderer>()
 
+    private val micAudioCallback = object : AudioBufferCallback {
+        private var lastMeterUpdateMs = 0L
+
+        override fun onBuffer(
+            buffer: ByteBuffer,
+            audioFormat: Int,
+            channelCount: Int,
+            sampleRate: Int,
+            bytesRead: Int,
+            captureTimeNs: Long,
+        ): Long {
+            val gain = currentInputGain
+            val count = bytesRead.coerceIn(0, buffer.capacity())
+            if (count <= 0) return captureTimeNs
+            buffer.order(ByteOrder.nativeOrder()).position(0)
+            var sumSq = 0.0
+            var sampleCount = 0
+            val applyGain = abs(gain - 1f) > 0.005f
+            when (audioFormat) {
+                AudioFormat.ENCODING_PCM_16BIT,
+                AudioFormat.ENCODING_DEFAULT,
+                -> {
+                    val shorts = buffer.asShortBuffer()
+                    val n = (count / 2).coerceAtMost(shorts.capacity())
+                    for (i in 0 until n) {
+                        val raw = shorts[i].toInt()
+                        val scaled = if (applyGain) {
+                            (raw * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                        } else {
+                            raw
+                        }
+                        if (applyGain) shorts.put(i, scaled.toShort())
+                        val norm = scaled / 32768.0
+                        sumSq += norm * norm
+                    }
+                    sampleCount = n
+                }
+                AudioFormat.ENCODING_PCM_FLOAT -> {
+                    val floats = buffer.asFloatBuffer()
+                    val n = (count / 4).coerceAtMost(floats.capacity())
+                    for (i in 0 until n) {
+                        val raw = floats[i]
+                        val scaled = if (applyGain) (raw * gain).coerceIn(-1f, 1f) else raw
+                        if (applyGain) floats.put(i, scaled)
+                        sumSq += scaled.toDouble() * scaled.toDouble()
+                    }
+                    sampleCount = n
+                }
+                AudioFormat.ENCODING_PCM_8BIT -> {
+                    for (i in 0 until count) {
+                        val centered = (buffer[i].toInt() and 0xFF) - 128
+                        val scaled = if (applyGain) (centered * gain).toInt().coerceIn(-128, 127) else centered
+                        if (applyGain) buffer.put(i, (scaled + 128).toByte())
+                        val norm = scaled / 128.0
+                        sumSq += norm * norm
+                    }
+                    sampleCount = count
+                }
+            }
+            val now = SystemClock.elapsedRealtime()
+            if (sampleCount > 0 && now - lastMeterUpdateMs >= 60L) {
+                lastMeterUpdateMs = now
+                val rms = sqrt(sumSq / sampleCount).toFloat()
+                VoiceStateStore.setMicLevel((rms * 4.5f).coerceIn(0f, 1f))
+            }
+            return captureTimeNs
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         volumeStore = VoiceVolumeStore(applicationContext)
+        settingsStore = AppSettingsStore(applicationContext)
+        currentInputGain = (settingsStore.load().inputVolumePercent / 100f).coerceIn(0f, 2f)
         activeInstance = this
     }
 
@@ -155,7 +246,34 @@ class VoiceSessionService : Service() {
             val lk = BackspaceApi.getLiveKitToken(token, channelId)
             openAuthenticatedWebSocket(token, channelId, sessionId)
 
-            val lkRoom = LiveKit.create(applicationContext)
+            val appSettings = settingsStore.load()
+            currentInputGain = (appSettings.inputVolumePercent / 100f).coerceIn(0f, 2f)
+            val captureDefaults = captureOptionsFor(appSettings)
+            appliedAudioOptions = captureDefaults
+            val handler = AudioSwitchHandler(applicationContext).apply {
+                preferredDeviceList = preferredDevicesFor(appSettings.outputRoute)
+                audioDeviceChangeListener = { _, selected ->
+                    if (activeSessionId == sessionId) {
+                        VoiceStateStore.update { it.copy(activeOutputDeviceName = formatAudioDeviceName(selected)) }
+                    }
+                }
+            }
+            audioSwitchHandler = handler
+
+            val lkRoom = LiveKit.create(
+                appContext = applicationContext,
+                options = RoomOptions(audioTrackCaptureDefaults = captureDefaults),
+                overrides = LiveKitOverrides(
+                    audioOptions = AudioOptions(
+                        audioHandler = handler,
+                        javaAudioDeviceModuleCustomizer = { builder ->
+                            val allowHw = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                            builder.setUseHardwareAcousticEchoCanceler(allowHw && appSettings.echoCancellation)
+                            builder.setUseHardwareNoiseSuppressor(allowHw && appSettings.noiseSuppression)
+                        },
+                    ),
+                ),
+            )
             room = lkRoom
             roomEventsJob = serviceScope.launch {
                 lkRoom.events.collect { event ->
@@ -165,6 +283,7 @@ class VoiceSessionService : Service() {
 
             lkRoom.connect(lk.url, lk.token)
             lkRoom.localParticipant.setMicrophoneEnabled(!startMuted)
+            attachMicBufferCallback(lkRoom)
             refreshRoomState(lkRoom)
 
             VoiceStateStore.update {
@@ -172,6 +291,7 @@ class VoiceSessionService : Service() {
                     phase = VoicePhase.CONNECTED,
                     muted = startMuted,
                     message = if (wsReadyForSession) null else WS_RECONNECTING_MESSAGE,
+                    activeOutputDeviceName = formatAudioDeviceName(handler.selectedAudioDevice),
                 )
             }
             updateNotification(channelName, if (startMuted) "연결됨 · 음소거" else "연결됨 · 마이크 켜짐")
@@ -684,13 +804,17 @@ class VoiceSessionService : Service() {
     }
 
     private fun applyStoredAudioVolumes() {
+        val masterGain = settingsStore.load().outputVolumePercent / 100.0
         remoteAudioTracksByKey.forEach { (keyPair, tracksBySid) ->
-            val gain = volumeStore.get(keyPair.first, keyPair.second).effectiveGain()
+            val gain = effectiveOutputGain(volumeStore.get(keyPair.first, keyPair.second), masterGain)
             tracksBySid.forEach { (sid, track) ->
                 applyTrackGain(sid, track, gain)
             }
         }
     }
+
+    private fun effectiveOutputGain(mix: RemoteAudioMix, masterGain: Double): Double =
+        (mix.effectiveGain() * masterGain).coerceIn(0.0, 4.0)
 
     private fun applyTrackGain(trackSid: String, track: RemoteAudioTrack, gain: Double) {
         if (appliedGainsByTrackSid[trackSid] == gain) return
@@ -706,7 +830,7 @@ class VoiceSessionService : Service() {
         muted: Boolean,
     ) {
         val saved = volumeStore.set(volumeKey, trackType, RemoteAudioMix(volumePercent, muted))
-        val gain = saved.effectiveGain()
+        val gain = effectiveOutputGain(saved, settingsStore.load().outputVolumePercent / 100.0)
         remoteAudioTracksByKey[volumeKey to trackType]?.forEach { (sid, track) ->
             applyTrackGain(sid, track, gain)
         }
@@ -878,10 +1002,99 @@ class VoiceSessionService : Service() {
             currentRoom.localParticipant.setMicrophoneEnabled(!nextMuted)
         }.onSuccess {
             muted = nextMuted
+            attachMicBufferCallback(currentRoom)
             VoiceStateStore.update { it.copy(muted = nextMuted) }
             refreshRoomState(currentRoom)
             updateNotification(activeChannelName.orEmpty(), if (nextMuted) "연결됨 · 음소거" else "연결됨 · 마이크 켜짐")
         }
+    }
+
+    private fun attachMicBufferCallback(lkRoom: Room) {
+        val micTrack = lkRoom.localParticipant
+            .getTrackPublication(Track.Source.MICROPHONE)
+            ?.track as? LocalAudioTrack
+        micTrack?.setAudioBufferCallback(if (muted) null else micAudioCallback)
+        if (muted || micTrack == null) {
+            VoiceStateStore.setMicLevel(0f)
+        }
+    }
+
+    private fun applyVoiceSettingsInternal() {
+        val settings = settingsStore.load()
+        currentInputGain = (settings.inputVolumePercent / 100f).coerceIn(0f, 2f)
+        applyStoredAudioVolumes()
+        audioSwitchHandler?.let { applyOutputRoute(it, settings.outputRoute) }
+
+        val currentRoom = room ?: return
+        val nextOptions = captureOptionsFor(settings)
+        if (appliedAudioOptions == nextOptions) return
+        appliedAudioOptions = nextOptions
+        currentRoom.audioTrackCaptureDefaults = nextOptions
+
+        val existingTrack = currentRoom.localParticipant
+            .getTrackPublication(Track.Source.MICROPHONE)
+            ?.track ?: return
+        val targetSessionId = activeSessionId
+        serviceScope.launch {
+            if (room !== currentRoom || activeSessionId != targetSessionId) return@launch
+            runCatching {
+                (existingTrack as? LocalAudioTrack)?.setAudioBufferCallback(null)
+                currentRoom.localParticipant.unpublishTrack(existingTrack)
+                if (!muted) {
+                    currentRoom.localParticipant.setMicrophoneEnabled(true)
+                }
+                attachMicBufferCallback(currentRoom)
+                refreshRoomState(currentRoom)
+            }
+        }
+    }
+
+    private fun applyOutputRoute(handler: AudioSwitchHandler, route: String) {
+        val preferred = preferredDevicesFor(route)
+        handler.preferredDeviceList = preferred
+        val available = handler.availableAudioDevices
+        if (available.isEmpty()) return
+        val target = preferred.firstNotNullOfOrNull { cls ->
+            available.firstOrNull { cls.isInstance(it) }
+        } ?: available.first()
+        handler.selectDevice(target)
+        VoiceStateStore.update { it.copy(activeOutputDeviceName = formatAudioDeviceName(target)) }
+    }
+
+    private fun captureOptionsFor(settings: AppSettings) = LocalAudioTrackOptions(
+        noiseSuppression = settings.noiseSuppression,
+        echoCancellation = settings.echoCancellation,
+        autoGainControl = settings.autoGainControl,
+    )
+
+    private fun preferredDevicesFor(route: String): List<Class<out AudioDevice>> = when (route) {
+        AppSettingsStore.ROUTE_SPEAKER -> listOf(
+            AudioDevice.Speakerphone::class.java,
+            AudioDevice.BluetoothHeadset::class.java,
+            AudioDevice.WiredHeadset::class.java,
+            AudioDevice.Earpiece::class.java,
+        )
+        AppSettingsStore.ROUTE_EARPIECE -> listOf(
+            AudioDevice.Earpiece::class.java,
+            AudioDevice.WiredHeadset::class.java,
+            AudioDevice.BluetoothHeadset::class.java,
+            AudioDevice.Speakerphone::class.java,
+        )
+        else -> listOf(
+            AudioDevice.BluetoothHeadset::class.java,
+            AudioDevice.WiredHeadset::class.java,
+            AudioDevice.Speakerphone::class.java,
+            AudioDevice.Earpiece::class.java,
+        )
+    }
+
+    private fun formatAudioDeviceName(device: AudioDevice?): String? = when (device) {
+        null -> null
+        is AudioDevice.BluetoothHeadset -> device.name.takeIf { it.isNotBlank() }?.let { "블루투스 ($it)" } ?: "블루투스"
+        is AudioDevice.WiredHeadset -> "유선 이어폰"
+        is AudioDevice.Speakerphone -> "스피커폰"
+        is AudioDevice.Earpiece -> "수화기"
+        else -> device.name.takeIf { it.isNotBlank() }
     }
 
     private fun teardownSession(sendLeave: Boolean) {
@@ -898,6 +1111,7 @@ class VoiceSessionService : Service() {
         appliedGainsByTrackSid.clear()
         failedTrackReasons.clear()
         activeSessionId = 0L
+        VoiceStateStore.setMicLevel(0f)
 
         val prevChannelId = activeChannelId
         val ws = webSocket
@@ -916,9 +1130,16 @@ class VoiceSessionService : Service() {
         val lkRoom = room
         room = null
         if (lkRoom != null) {
+            runCatching {
+                (lkRoom.localParticipant.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack)
+                    ?.setAudioBufferCallback(null)
+            }
             runCatching { lkRoom.disconnect() }
             runCatching { lkRoom.release() }
         }
+        audioSwitchHandler?.audioDeviceChangeListener = null
+        audioSwitchHandler = null
+        appliedAudioOptions = null
         activeToken = null
         activeChannelId = null
         activeChannelName = null
@@ -1058,6 +1279,15 @@ class VoiceSessionService : Service() {
             } else {
                 VoiceVolumeStore(context.applicationContext)
                     .set(volumeKey, trackType, RemoteAudioMix(volumePercent, muted))
+            }
+        }
+
+        fun onVoiceSettingsChanged(context: Context) {
+            val service = activeInstance ?: return
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                service.applyVoiceSettingsInternal()
+            } else {
+                service.serviceScope.launch { service.applyVoiceSettingsInternal() }
             }
         }
     }

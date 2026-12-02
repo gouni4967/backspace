@@ -1,6 +1,7 @@
 package com.backspace.mobile
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -26,6 +27,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.backspace.mobile.data.AppSettingsStore
 import com.backspace.mobile.data.AuthSession
 import com.backspace.mobile.data.ChannelItem
 import com.backspace.mobile.data.PushNotificationTarget
@@ -102,6 +104,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val settingsMicPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (::settingsPane.isInitialized) settingsPane.refreshVoiceState()
+        if (!granted) {
+            android.widget.Toast.makeText(this, "마이크 권한이 거부되었습니다", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppSettingsStore.applyDisplayScale(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         sessionStore = SessionStore(this)
@@ -119,6 +134,9 @@ class MainActivity : AppCompatActivity() {
             loadSpaces()
             showFriendHome()
             consumePendingNotificationTarget()
+            savedInstanceState?.getString(STATE_SETTINGS_MODE)?.takeIf { it.isNotBlank() }?.let { savedMode ->
+                session?.let { settingsPane.open(it, savedMode) }
+            }
         }
     }
 
@@ -128,6 +146,13 @@ class MainActivity : AppCompatActivity() {
         val target = PushManager.parseIntentTarget(intent) ?: return
         pendingNotificationTarget = target
         if (session != null) consumePendingNotificationTarget()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (::settingsPane.isInitialized && settingsPane.visibility == View.VISIBLE) {
+            outState.putString(STATE_SETTINGS_MODE, settingsPane.currentModeName())
+        }
     }
 
     override fun onRestoreInstanceState(savedInstanceState: Bundle) {
@@ -694,7 +719,20 @@ class MainActivity : AppCompatActivity() {
         content.addView(navigationLayer, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         content.addView(chat, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         content.addView(dmChat, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
-        settingsPane = UserSettingsPane(this, ::applySessionUpdate, ::logout, ::updateNavigation)
+        settingsPane = UserSettingsPane(
+            act = this,
+            onSessionUpdated = ::applySessionUpdate,
+            onLogout = ::logout,
+            onNavigationChanged = ::updateNavigation,
+            onDisplayScaleChanged = { recreate() },
+            onRequestMicPermission = {
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    settingsPane.refreshVoiceState()
+                } else {
+                    settingsMicPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            },
+        )
         content.addView(settingsPane, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         activeVoicePane = ActiveVoicePane(
             act = this,
@@ -1390,6 +1428,7 @@ class MainActivity : AppCompatActivity() {
     private companion object {
         const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+        const val STATE_SETTINGS_MODE = "settings_mode"
 
         val COLOR_BG = Color.parseColor("#0B0B10")
         val COLOR_CARD = Color.parseColor("#1A1A23")

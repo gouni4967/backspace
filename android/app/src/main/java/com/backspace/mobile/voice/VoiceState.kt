@@ -85,17 +85,26 @@ data class VoiceUiState(
     val participantTiles: List<VoiceParticipant> = emptyList(),
     val screenShareTiles: List<VoiceScreenShareTile> = emptyList(),
     val message: String? = null,
+    val activeOutputDeviceName: String? = null,
 )
 
 object VoiceStateStore {
     private val _state = MutableStateFlow(VoiceUiState())
     val state: StateFlow<VoiceUiState> = _state.asStateFlow()
 
+    private val _micLevel = MutableStateFlow(0f)
+    val micLevel: StateFlow<Float> = _micLevel.asStateFlow()
+
     fun update(transform: (VoiceUiState) -> VoiceUiState) {
         _state.update(transform)
     }
 
+    fun setMicLevel(level: Float) {
+        _micLevel.value = level.coerceIn(0f, 1f)
+    }
+
     fun reset() {
+        _micLevel.value = 0f
         _state.value = VoiceUiState()
     }
 }

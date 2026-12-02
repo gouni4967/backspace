@@ -54,8 +54,10 @@ data class AdminTelemetryStatus(val enabled: Boolean, val lastDay: String?)
 internal class UserSettingsPane(
     private val act: AppCompatActivity, private val onSessionUpdated: (AuthSession) -> Unit,
     private val onLogout: () -> Unit, private val onNavigationChanged: () -> Unit,
+    private val onDisplayScaleChanged: () -> Unit = {},
+    private val onRequestMicPermission: () -> Unit = {},
 ) : LinearLayout(act) {
-    private enum class Mode { MENU, ACCOUNT, PRIVACY, CONNECTIONS, INSTANCE }
+    private enum class Mode { MENU, ACCOUNT, APPEARANCE, VOICE, PRIVACY, CONNECTIONS, INSTANCE }
     private var mode = Mode.MENU; private var session: AuthSession? = null; private var profile: UserProfile? = null
     private var selectedStatus = "online"; private var statusDirty = false
     private var saving = false; private var changingPw = false; private var deletingAccount = false; private var privacyBusy = false; private var syncingPrivacy = false
@@ -85,6 +87,8 @@ internal class UserSettingsPane(
     private val footerVersion = txt("", 11f, C_MUTED).apply { gravity = Gravity.CENTER }
     private val connCurrentBox = LinearLayout(act).apply { orientation = VERTICAL }
     private val connRegistryBox = LinearLayout(act).apply { orientation = VERTICAL }
+    private val appearanceView = AppearanceSettingsView(act, onDisplayScaleChanged)
+    private val voiceView = VoiceSettingsView(act, onRequestMicPermission)
     private val instanceView = AdminInstanceSettingsView(act)
     private val menuView: LinearLayout; private val accountView: LinearLayout; private val privacyView: LinearLayout; private val connectionsView: LinearLayout; private val scroll: ScrollView
 
@@ -99,34 +103,44 @@ internal class UserSettingsPane(
         }
         val body = LinearLayout(act).apply {
             orientation = VERTICAL; addView(bannerBox, lpTop(0, 10))
-            addView(menuView, LayoutParams(-1, -2)); addView(accountView, LayoutParams(-1, -2)); addView(privacyView, LayoutParams(-1, -2))
+            addView(menuView, LayoutParams(-1, -2)); addView(accountView, LayoutParams(-1, -2))
+            addView(appearanceView, LayoutParams(-1, -2)); addView(voiceView, LayoutParams(-1, -2))
+            addView(privacyView, LayoutParams(-1, -2))
             addView(connectionsView, LayoutParams(-1, -2)); addView(instanceView, LayoutParams(-1, -2))
         }
         scroll = ScrollView(act).apply { addView(body, ViewGroup.LayoutParams(-1, -2)) }
         addView(top, LayoutParams(-1, -2).apply { bottomMargin = dp(10) }); addView(scroll, LayoutParams(-1, 0, 1f))
     }
 
-    fun open(current: AuthSession) {
-        session = current; profile = null; mode = Mode.MENU; statusDirty = false; saving = false; changingPw = false; deletingAccount = false; privacyBusy = false
+    fun open(current: AuthSession, initialModeName: String? = null) {
+        val restored = initialModeName?.let { runCatching { Mode.valueOf(it) }.getOrNull() }
+            ?.takeIf { it != Mode.INSTANCE } ?: Mode.MENU
+        session = current; profile = null; mode = restored; statusDirty = false; saving = false; changingPw = false; deletingAccount = false; privacyBusy = false
         adminSection.visibility = GONE; adminBadge.visibility = GONE; instanceView.reset()
         curPwInput.text.clear(); newPwInput.text.clear(); confirmPwInput.text.clear(); profileMsg.visibility = GONE; pwMsg.visibility = GONE
         renderHeader(current.displayName, current.username, "online", null)
         updateFooter(null)
         visibility = VISIBLE; backCb.isEnabled = true; onNavigationChanged(); renderMode(); syncEnabled(); loadProfile(); loadFooterInfo()
     }
+    fun currentModeName(): String = mode.name
+    fun refreshVoiceState() = voiceView.refresh()
     fun close() {
-        avatarJob?.cancel(); loadReq++; saveReq++; pwReq++; deleteReq++; privacyReq++; connReq++; instanceView.reset()
+        avatarJob?.cancel(); loadReq++; saveReq++; pwReq++; deleteReq++; privacyReq++; connReq++; voiceView.stopObserving(); instanceView.reset()
         curPwInput.text.clear(); newPwInput.text.clear(); confirmPwInput.text.clear()
         session = null; profile = null; visibility = GONE; backCb.isEnabled = false; onNavigationChanged()
     }
     private fun goBack() = if (mode != Mode.MENU) { mode = Mode.MENU; renderMode() } else close()
     private fun renderMode() {
         if (mode == Mode.INSTANCE && profile?.isAdmin != true) mode = Mode.MENU
-        titleView.text = when (mode) { Mode.MENU -> "설정"; Mode.ACCOUNT -> "계정"; Mode.PRIVACY -> "개인정보 보호"; Mode.CONNECTIONS -> "연결"; Mode.INSTANCE -> "서버" }
+        titleView.text = when (mode) { Mode.MENU -> "설정"; Mode.ACCOUNT -> "계정"; Mode.APPEARANCE -> "화면 표시"; Mode.VOICE -> "음성 및 영상"; Mode.PRIVACY -> "개인정보 보호"; Mode.CONNECTIONS -> "연결"; Mode.INSTANCE -> "서버" }
         menuView.visibility = if (mode == Mode.MENU) VISIBLE else GONE; accountView.visibility = if (mode == Mode.ACCOUNT) VISIBLE else GONE
+        appearanceView.visibility = if (mode == Mode.APPEARANCE) VISIBLE else GONE
+        voiceView.visibility = if (mode == Mode.VOICE) VISIBLE else GONE
         privacyView.visibility = if (mode == Mode.PRIVACY) VISIBLE else GONE
         connectionsView.visibility = if (mode == Mode.CONNECTIONS) VISIBLE else GONE
         instanceView.visibility = if (mode == Mode.INSTANCE) VISIBLE else GONE
+        if (mode == Mode.APPEARANCE) appearanceView.refresh()
+        if (mode == Mode.VOICE) { voiceView.refresh(); voiceView.startObserving() } else voiceView.stopObserving()
         scroll.scrollTo(0, 0)
     }
     private fun loadProfile() {
@@ -326,6 +340,8 @@ internal class UserSettingsPane(
         }, LayoutParams(-1, -2))
         addView(txt("사용자 설정", 12f, C_MUTED, true), lpTop(16, 6))
         addView(navRow("계정", "프로필, 상태, 비밀번호, 계정 삭제") { mode = Mode.ACCOUNT; renderMode() }, lpTop(0, 8))
+        addView(navRow("화면 표시", "화면 배율") { mode = Mode.APPEARANCE; renderMode() }, lpTop(0, 8))
+        addView(navRow("음성 및 영상", "마이크 · 출력 음량, 출력 경로, 음성 처리") { mode = Mode.VOICE; renderMode() }, lpTop(0, 8))
         addView(navRow("개인정보 보호", "프로필 검색, 활동 상태 공유") { mode = Mode.PRIVACY; renderMode() }, lpTop(0, 8))
         addView(txt("앱 설정", 12f, C_MUTED, true), lpTop(10, 6))
         addView(navRow("연결", "현재 서버 정보 및 연동된 서버 목록") { openConnections() }, lpTop(0, 8))
