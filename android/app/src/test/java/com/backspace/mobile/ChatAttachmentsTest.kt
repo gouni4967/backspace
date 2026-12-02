@@ -58,7 +58,7 @@ class ChatAttachmentsTest {
 
         fun sendResponseHeaders(code: Int, length: Long) {
             status = code
-            if (length >= 0) responseHeaders.set("Content-Length", length.toString())
+            responseHeaders.set("Content-Length", length.coerceAtLeast(0).toString())
         }
 
         fun response(): MockResponse = MockResponse()
