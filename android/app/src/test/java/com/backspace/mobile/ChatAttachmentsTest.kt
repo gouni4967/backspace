@@ -5,13 +5,16 @@ import com.backspace.mobile.data.UploadedAttachment
 import com.backspace.mobile.net.TusAttachmentUploader
 import com.backspace.mobile.net.TusUploadException
 import com.backspace.mobile.net.UploadSource
-import com.sun.net.httpserver.HttpExchange
-import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,10 +26,9 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
-import java.net.InetSocketAddress
+import java.net.URI
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -45,26 +47,37 @@ class ChatAttachmentsTest {
         override fun openStream(): InputStream = ByteArrayInputStream(bytes)
     }
 
+    private class TestExchange(request: RecordedRequest) {
+        val requestMethod = request.method
+        val requestURI = URI.create(requireNotNull(request.path))
+        val requestHeaders = request.headers
+        val requestBody = request.body.inputStream()
+        val responseHeaders = okhttp3.Headers.Builder()
+        val responseBody = ByteArrayOutputStream()
+        private var status = 500
+
+        fun sendResponseHeaders(code: Int, length: Long) {
+            status = code
+            if (length >= 0) responseHeaders.set("Content-Length", length.toString())
+        }
+
+        fun response(): MockResponse = MockResponse()
+            .setResponseCode(status)
+            .setHeaders(responseHeaders.build())
+            .apply { if (responseBody.size() > 0) setBody(Buffer().write(responseBody.toByteArray())) }
+    }
+
     private fun withTestServer(
-        handler: (HttpExchange) -> Unit,
+        handler: (TestExchange) -> Unit,
         block: (baseUrl: String) -> Unit,
     ) {
-        val pool = Executors.newCachedThreadPool()
-        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.executor = pool
-        server.createContext("/") { exchange ->
-            try {
-                handler(exchange)
-            } finally {
-                exchange.close()
+        MockWebServer().use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    TestExchange(request).apply(handler).response()
             }
-        }
-        server.start()
-        try {
-            block("http://127.0.0.1:${server.address.port}")
-        } finally {
-            server.stop(0)
-            pool.shutdownNow()
+            server.start()
+            block(server.url("/").toString().trimEnd('/'))
         }
     }
 
@@ -314,8 +327,8 @@ class ChatAttachmentsTest {
         val authSeen = AtomicBoolean(true)
 
         withTestServer({ ex ->
-            if (ex.requestHeaders.getFirst("Authorization") != "Bearer tok-123" ||
-                ex.requestHeaders.getFirst("Tus-Resumable") != "1.0.0"
+            if (ex.requestHeaders.get("Authorization") != "Bearer tok-123" ||
+                ex.requestHeaders.get("Tus-Resumable") != "1.0.0"
             ) {
                 authSeen.set(false)
                 ex.sendResponseHeaders(401, -1)
@@ -323,15 +336,15 @@ class ChatAttachmentsTest {
             }
             when {
                 ex.requestMethod == "POST" && ex.requestURI.path == "/api/files" -> {
-                    createdMetadata.set(ex.requestHeaders.getFirst("Upload-Metadata"))
-                    assertEquals(payload.size.toString(), ex.requestHeaders.getFirst("Upload-Length"))
+                    createdMetadata.set(ex.requestHeaders.get("Upload-Metadata"))
+                    assertEquals(payload.size.toString(), ex.requestHeaders.get("Upload-Length"))
                     ex.responseHeaders.add("Location", "/api/files/up-multi-1")
                     ex.responseHeaders.add("Tus-Resumable", "1.0.0")
                     ex.sendResponseHeaders(201, -1)
                 }
                 ex.requestMethod == "PATCH" && ex.requestURI.path == "/api/files/up-multi-1" -> {
-                    assertEquals("application/offset+octet-stream", ex.requestHeaders.getFirst("Content-Type"))
-                    val off = ex.requestHeaders.getFirst("Upload-Offset").toLong()
+                    assertEquals("application/offset+octet-stream", ex.requestHeaders.get("Content-Type"))
+                    val off = requireNotNull(ex.requestHeaders.get("Upload-Offset")).toLong()
                     patchOffsets.add(off)
                     val chunk = ex.requestBody.readBytes()
                     received.write(chunk)
@@ -379,7 +392,7 @@ class ChatAttachmentsTest {
     fun tusUpload_zeroByteFile_completesCleanly() = runBlocking {
         withTestServer({ ex ->
             if (ex.requestMethod == "POST" && ex.requestURI.path == "/api/files") {
-                assertEquals("0", ex.requestHeaders.getFirst("Upload-Length"))
+                assertEquals("0", ex.requestHeaders.get("Upload-Length"))
                 val resp = """{"id":"att-zero","filename":"att-zero.txt","originalName":"empty.txt","mimetype":"text/plain","size":0}"""
                     .toByteArray(Charsets.UTF_8)
                 ex.responseHeaders.add("Content-Type", "application/json")
@@ -428,7 +441,7 @@ class ChatAttachmentsTest {
                     ex.sendResponseHeaders(404, -1)
                 }
                 ex.requestMethod == "PATCH" && ex.requestURI.path.startsWith("/api/files/up-resume-") -> {
-                    val off = ex.requestHeaders.getFirst("Upload-Offset").toLong()
+                    val off = ex.requestHeaders.get("Upload-Offset").toLong()
                     val chunk = ex.requestBody.readBytes()
                     if (off == 1024L && failSecondPatch.compareAndSet(true, false)) {
                         val err = """{"error":"Temporary upstream failure"}""".toByteArray(Charsets.UTF_8)
@@ -526,8 +539,8 @@ class ChatAttachmentsTest {
                 }
                 ex.requestMethod == "DELETE" && ex.requestURI.path == "/api/files/up-cancel-1" -> {
                     deleteAuthOk.set(
-                        ex.requestHeaders.getFirst("Authorization") == "Bearer tok-cancel" &&
-                            ex.requestHeaders.getFirst("Tus-Resumable") == "1.0.0",
+                        ex.requestHeaders.get("Authorization") == "Bearer tok-cancel" &&
+                            ex.requestHeaders.get("Tus-Resumable") == "1.0.0",
                     )
                     ex.sendResponseHeaders(204, -1)
                     deleteReceived.countDown()
