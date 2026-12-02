@@ -22,6 +22,7 @@ data class UserProfile(
     val username: String, val displayName: String, val bio: String, val status: String,
     val customStatus: String, val discoverable: Boolean, val showActivity: Boolean, val managedByHome: Boolean,
     val avatar: String? = null, val isAdmin: Boolean = false,
+    val banner: String? = null, val avatarColor: String? = null,
 )
 
 data class InstanceInfo(
@@ -77,6 +78,27 @@ internal class UserSettingsPane(
     private val homeNotice = txt("연동된 홈 서버에서 프로필이 관리됩니다. 상태와 상태 메시지만 변경할 수 있어요.", 12f, C_SOFT).apply { background = box(C_ACTIVE, 12, C_ACCENT); setPadding(dp(12), dp(10), dp(12), dp(10)); visibility = GONE }
     private val displayNameInput = field("표시 이름 (최대 32자)", 32); private val bioInput = field("자신을 소개해 보세요...", 190, multiLine = true); private val customStatusInput = field("지금 무엇을 하고 있나요?", 128)
     private val statusButtons = LinkedHashMap<String, TextView>(); private val profileMsg = txt("", 12f, C_ERR).apply { visibility = GONE }
+    private var avatarChange: android.net.Uri? = null
+    private var bannerChange: android.net.Uri? = null
+    private var removeAvatar = false
+    private var removeBanner = false
+    private var colorChange: String? = null
+    private val profileImages = LinearLayout(act).apply { orientation = VERTICAL; visibility = GONE }
+    private val avatarPicker = act.registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null && profile?.managedByHome == false && mode == Mode.ACCOUNT && !saving) {
+            avatarChange = uri
+            removeAvatar = false
+            showProfileEditPending()
+        }
+    }
+    private val bannerPicker = act.registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null && profile?.managedByHome == false && mode == Mode.ACCOUNT && !saving) {
+            bannerChange = uri
+            removeBanner = false
+            showProfileEditPending()
+        }
+    }
+
     private val saveProfileBtn = btn("변경 사항 저장", C_ACCENT, C_TEXT) { saveProfile() }
     private val curPwInput = field("현재 비밀번호", 128, pw = true); private val newPwInput = field("새 비밀번호 (최소 8자)", 128, pw = true); private val confirmPwInput = field("새 비밀번호 확인", 128, pw = true)
     private val pwMsg = txt("", 12f, C_ERR).apply { visibility = GONE }; private val changePwBtn = btn("비밀번호 변경", C_ACTIVE, C_TEXT, C_ACCENT) { submitPassword() }
@@ -115,6 +137,7 @@ internal class UserSettingsPane(
     fun open(current: AuthSession, initialModeName: String? = null) {
         val restored = initialModeName?.let { runCatching { Mode.valueOf(it) }.getOrNull() }
             ?.takeIf { it != Mode.INSTANCE } ?: Mode.MENU
+        resetProfileImages()
         session = current; profile = null; mode = restored; statusDirty = false; saving = false; changingPw = false; deletingAccount = false; privacyBusy = false
         adminSection.visibility = GONE; adminBadge.visibility = GONE; instanceView.reset()
         curPwInput.text.clear(); newPwInput.text.clear(); confirmPwInput.text.clear(); profileMsg.visibility = GONE; pwMsg.visibility = GONE
@@ -188,6 +211,34 @@ internal class UserSettingsPane(
         val serverPart = info?.version?.takeIf { it.isNotBlank() }?.let { " · 서버 v$it" }.orEmpty()
         footerVersion.text = "Backspace Android v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · $host$serverPart"
     }
+    private fun showProfileEditPending() {
+        profileMsg.text = "변경 사항 저장을 누르면 프로필에 반영돼요."
+        profileMsg.visibility = VISIBLE
+    }
+
+    private fun resetProfileImages() {
+        avatarChange = null
+        bannerChange = null
+        removeAvatar = false
+        removeBanner = false
+        colorChange = null
+    }
+
+    private fun chooseAvatarColor() {
+        val colors = listOf("", "mint", "sky", "lavender", "coral", "rose", "teal", "amber")
+        val labels = arrayOf("기본", "민트", "하늘색", "라벤더", "코랄", "장미색", "청록", "호박색")
+        val selected = colorChange ?: profile?.avatarColor.orEmpty()
+        AlertDialog.Builder(act)
+            .setTitle("아바타 색상")
+            .setSingleChoiceItems(labels, colors.indexOf(selected)) { dialog, index ->
+                colorChange = colors[index]
+                showProfileEditPending()
+                dialog.dismiss()
+            }
+            .setNegativeButton("취소", null)
+            .show()
+    }
+
     private fun saveProfile() {
         val current = session ?: return; val base = profile ?: return; val payload = JSONObject()
         val nextName = displayNameInput.text.toString().trim(); val nextBio = bioInput.text.toString().trim(); val nextCustom = customStatusInput.text.toString().trim()
@@ -195,13 +246,25 @@ internal class UserSettingsPane(
         if (nextCustom != base.customStatus) payload.put("customStatus", nextCustom)
         val baseStatus = base.status.takeIf { it in STATUS_LABELS } ?: "online"
         if (statusDirty && (selectedStatus != baseStatus || base.status !in STATUS_LABELS)) payload.put("status", selectedStatus)
-        if (payload.length() == 0) { profileMsg.text = "변경된 내용이 없습니다"; profileMsg.visibility = VISIBLE; return }
+        val avatar = avatarChange.takeUnless { base.managedByHome }
+        val banner = bannerChange.takeUnless { base.managedByHome }
+        if (!base.managedByHome) {
+            if (removeAvatar) payload.put("avatar", "")
+            if (removeBanner) payload.put("banner", "")
+            colorChange?.takeIf { it != base.avatarColor.orEmpty() }?.let { payload.put("avatarColor", it) }
+        }
+        if (payload.length() == 0 && avatar == null && banner == null) { profileMsg.text = "변경된 내용이 없습니다"; profileMsg.visibility = VISIBLE; return }
         profileMsg.visibility = GONE; saving = true; syncEnabled(); val req = ++saveReq
         act.lifecycleScope.launch {
-            val res = runCatching { BackspaceApi.updateMe(current.token, payload) }
+            val res = runCatching {
+                if (avatar != null) payload.put("avatar", BackspaceApi.uploadProfileImage(current.token, act.contentResolver, avatar))
+                if (banner != null) payload.put("banner", BackspaceApi.uploadProfileImage(current.token, act.contentResolver, banner))
+                BackspaceApi.updateMe(current.token, payload)
+            }
             if (req != saveReq || session?.token != current.token) return@launch
             saving = false
             res.onSuccess { updated ->
+                resetProfileImages()
                 bindProfile(updated); val next = current.copy(displayName = updated.displayName.ifBlank { updated.username })
                 session = next; onSessionUpdated(next); Toast.makeText(act, "프로필을 업데이트했어요.", Toast.LENGTH_SHORT).show()
             }.onFailure { err -> profileMsg.text = err.message ?: "프로필을 업데이트하지 못했습니다"; profileMsg.visibility = VISIBLE }
@@ -322,6 +385,10 @@ internal class UserSettingsPane(
     }
     private fun syncEnabled() {
         val loaded = profile != null; val editable = loaded && profile?.managedByHome != true
+        profileImages.visibility = if (editable) VISIBLE else GONE
+        for (index in 0 until profileImages.childCount) {
+            profileImages.getChildAt(index).isEnabled = editable && !saving
+        }
         displayNameInput.isEnabled = editable && !saving; bioInput.isEnabled = editable && !saving; customStatusInput.isEnabled = loaded && !saving
         saveProfileBtn.isEnabled = loaded && !saving; saveProfileBtn.alpha = if (saveProfileBtn.isEnabled) 1f else 0.5f
         statusButtons.values.forEach { it.isEnabled = loaded && !saving }
@@ -361,6 +428,17 @@ internal class UserSettingsPane(
     private fun buildAccountView() = LinearLayout(act).apply {
         orientation = VERTICAL; addView(homeNotice, lpTop(0, 10)); addView(txt("프로필 및 상태", 12f, C_MUTED, true), lpTop(2, 6))
         addView(card().apply {
+            addView(profileImages.apply {
+                addView(btn("프로필 사진 선택", C_ACTIVE, C_TEXT) { avatarPicker.launch("image/*") })
+                addView(btn("프로필 사진 삭제", C_ACTIVE, C_TEXT) {
+                    avatarChange = null; removeAvatar = true; showProfileEditPending()
+                }, lpTop(6))
+                addView(btn("프로필 배너 선택", C_ACTIVE, C_TEXT) { bannerPicker.launch("image/*") }, lpTop(6))
+                addView(btn("프로필 배너 삭제", C_ACTIVE, C_TEXT) {
+                    bannerChange = null; removeBanner = true; showProfileEditPending()
+                }, lpTop(6))
+                addView(btn("아바타 색상", C_ACTIVE, C_TEXT) { chooseAvatarColor() }, lpTop(6))
+            }, lpTop(0, 12))
             addView(txt("표시 이름", 12f, C_MUTED, true)); addView(displayNameInput, lpTop(6, 10))
             addView(txt("자기소개", 12f, C_MUTED, true)); addView(bioInput, lpTop(6, 10)); addView(txt("상태", 12f, C_MUTED, true))
             val pillRow = LinearLayout(act).apply { orientation = HORIZONTAL }

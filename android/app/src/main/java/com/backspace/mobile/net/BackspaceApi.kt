@@ -545,6 +545,57 @@ object BackspaceApi {
     suspend fun getMe(token: String): com.backspace.mobile.UserProfile = withContext(Dispatchers.IO) {
         parseUserProfile(JSONObject(executeForBody(Request.Builder().url(apiUrl("users", "@me").build()).header("Authorization", "Bearer $token").get().build())))
     }
+    suspend fun uploadProfileImage(
+        token: String,
+        resolver: android.content.ContentResolver,
+        uri: android.net.Uri,
+    ): String = withContext(Dispatchers.IO) {
+        val extension = when (resolver.getType(uri)) {
+            "image/jpeg", "image/jpg" -> "jpg"
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            else -> throw IOException("JPG, PNG 또는 WebP 이미지를 선택해 주세요.")
+        }
+        val maxBytes = 8 * 1024 * 1024
+        val buffer = ByteArray(8192)
+        val output = java.io.ByteArrayOutputStream()
+        val stream = resolver.openInputStream(uri) ?: throw IOException("이미지를 읽을 수 없습니다.")
+        stream.use {
+            while (true) {
+                val read = it.read(buffer)
+                if (read < 0) break
+                if (output.size() + read > maxBytes) throw IOException("8MB 이하 이미지를 선택해 주세요.")
+                output.write(buffer, 0, read)
+            }
+        }
+        if (output.size() == 0) throw IOException("비어 있는 이미지입니다.")
+        val endpoint = apiUrl("files", "").build()
+        val filenameMeta = android.util.Base64.encodeToString("profile.$extension".toByteArray(), android.util.Base64.NO_WRAP)
+        val create = Request.Builder().url(endpoint)
+            .header("Authorization", "Bearer $token")
+            .header("Tus-Resumable", "1.0.0")
+            .header("Upload-Length", output.size().toString())
+            .header("Upload-Metadata", "filename $filenameMeta")
+            .post(ByteArray(0).toRequestBody()).build()
+        val uploadUrl = httpClient.newCall(create).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("이미지 업로드를 시작하지 못했습니다 (${response.code}).")
+            val target = response.header("Location")?.let(endpoint::resolve)
+                ?: throw IOException("이미지 업로드 주소가 없습니다.")
+            if (target.host != endpoint.host || target.scheme != endpoint.scheme ||
+                target.port != endpoint.port || !target.encodedPath.startsWith("/api/files/")) {
+                throw IOException("잘못된 이미지 업로드 주소입니다.")
+            }
+            target
+        }
+        val upload = Request.Builder().url(uploadUrl)
+            .header("Authorization", "Bearer $token")
+            .header("Tus-Resumable", "1.0.0")
+            .header("Upload-Offset", "0")
+            .patch(output.toByteArray().toRequestBody("application/offset+octet-stream".toMediaType()))
+            .build()
+        JSONObject(executeForBody(upload)).getString("filename")
+    }
+
     suspend fun updateMe(token: String, payload: JSONObject): com.backspace.mobile.UserProfile = withContext(Dispatchers.IO) {
         val req = Request.Builder().url(apiUrl("users", "@me").build()).header("Authorization", "Bearer $token").patch(payload.toString().toRequestBody(jsonMediaType)).build()
         parseUserProfile(JSONObject(executeForBody(req)))
@@ -676,6 +727,8 @@ object BackspaceApi {
         o.optBoolean("discoverable", true), o.optBoolean("showActivity", true),
         o.optStr("homeInstance") != null && !o.optBoolean("federationHomeOrphaned", false),
         avatar = o.optStr("avatar"),
+        banner = o.optStr("banner"),
+        avatarColor = o.optStr("avatarColor"),
         isAdmin = o.optBoolean("isAdmin", false),
     )
 
