@@ -852,7 +852,11 @@ class MainActivity : AppCompatActivity() {
         }
         profileAvatarBox = android.widget.FrameLayout(this).apply {
             clipToOutline = true
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            contentDescription = getString(R.string.settings_tab_account)
+            isFocusable = true
+            setOnClickListener { session?.let { settingsPane.open(it, "ACCOUNT") } }
+            profileAvatarInitial.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            profileAvatarImage.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             addView(profileAvatarInitial, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
             addView(profileAvatarImage, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         }
