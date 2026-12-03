@@ -16,8 +16,8 @@ android {
         applicationId = "com.backspace.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 33
-        versionName = "0.1.32"
+        versionCode = 34
+        versionName = "0.1.33"
         buildConfigField("String", "BASE_URL", "\"https://backspace-public.tail613fc0.ts.net:8443\"")
         buildConfigField("boolean", "FCM_CONFIGURED", hasGoogleServices.toString())
     }
