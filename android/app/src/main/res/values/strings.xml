@@ -949,4 +949,15 @@
     <string name="space_manage_empty">관리할 수 있는 항목이 없어요.</string>
     <string name="space_manage_failed">작업을 완료하지 못했어요.</string>
     <string name="voice_user_camera">%1$s님의 카메라</string>
+    <string name="space_manage_role_permissions">역할 권한</string>
+    <string name="space_perm_admin">관리자</string>
+    <string name="space_perm_view">채널 보기</string>
+    <string name="space_perm_send">메시지 보내기</string>
+    <string name="space_perm_messages">메시지 관리</string>
+    <string name="space_perm_files">파일 첨부</string>
+    <string name="space_perm_history">채팅 기록 보기</string>
+    <string name="space_perm_reactions">리액션 추가</string>
+    <string name="space_perm_connect">음성방 참가</string>
+    <string name="space_perm_speak">말하기</string>
+    <string name="space_perm_stream">화면 공유</string>
 </resources>
