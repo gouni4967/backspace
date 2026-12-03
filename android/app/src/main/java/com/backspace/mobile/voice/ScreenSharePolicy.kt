@@ -348,11 +348,17 @@ object ScreenSharePolicy {
     fun selectPipScreenShareIndex(tiles: List<VoiceScreenShareTile>): Int {
         if (tiles.isEmpty()) return -1
         val liveVideo = tiles.indexOfFirst {
-            it.videoTrackSid != null && it.videoState == ScreenShareVideoState.LIVE
+            it.isWatching && it.videoTrackSid != null && it.videoState == ScreenShareVideoState.LIVE
         }
         if (liveVideo >= 0) return liveVideo
-        val anyVideo = tiles.indexOfFirst { it.videoTrackSid != null }
+        val anyVideo = tiles.indexOfFirst { it.isWatching && it.videoTrackSid != null }
         if (anyVideo >= 0) return anyVideo
-        return 0
+        return tiles.indexOfFirst { it.isWatching }
     }
+
+    fun hasWatchedScreenShare(tiles: List<VoiceScreenShareTile>): Boolean =
+        tiles.any { it.isWatching }
+
+    fun hasWatchedVideoScreenShare(tiles: List<VoiceScreenShareTile>): Boolean =
+        tiles.any { it.isWatching && it.videoTrackSid != null }
 }

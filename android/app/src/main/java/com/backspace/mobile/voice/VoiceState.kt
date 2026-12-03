@@ -19,6 +19,7 @@ enum class RemoteAudioTrackType {
 }
 
 enum class ScreenShareVideoState {
+    NOT_WATCHING,
     LIVE,
     CONNECTING,
     MUTED,
@@ -109,6 +110,7 @@ data class VoiceScreenShareTile(
     val ownerName: String,
     val videoTrackSid: String?,
     val audioTrackSid: String?,
+    val isWatching: Boolean = false,
     val videoState: ScreenShareVideoState,
     val videoStatusMessage: String? = null,
     val hasAudioTrack: Boolean = false,

@@ -41,6 +41,7 @@ import com.backspace.mobile.net.BackspaceApi
 import com.backspace.mobile.push.ActiveConversationTracker
 import com.backspace.mobile.push.PushManager
 import com.backspace.mobile.voice.AppSoundPlayer
+import com.backspace.mobile.voice.ScreenSharePolicy
 import com.backspace.mobile.voice.ScreenShareQualityPreset
 import com.backspace.mobile.voice.VoiceParticipant
 import com.backspace.mobile.voice.VoicePhase
@@ -461,14 +462,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun shouldAutoEnterActiveVoicePip(): Boolean {
         if (!canEnterActiveVoicePip()) return false
-        if (voiceState.localScreenShare.isActive && voiceState.screenShareTiles.isEmpty()) return false
+        if (voiceState.localScreenShare.isActive && !ScreenSharePolicy.hasWatchedScreenShare(voiceState.screenShareTiles)) {
+            return false
+        }
         return true
     }
 
     private fun buildPipParams(): PictureInPictureParams? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return null
-        val hasShares = voiceState.screenShareTiles.isNotEmpty()
-        val ratio = if (hasShares) Rational(16, 9) else Rational(4, 3)
+        val hasWatchedVideo = ScreenSharePolicy.hasWatchedVideoScreenShare(voiceState.screenShareTiles)
+        val ratio = if (hasWatchedVideo) Rational(16, 9) else Rational(4, 3)
         val builder = PictureInPictureParams.Builder().setAspectRatio(ratio)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setAutoEnterEnabled(shouldAutoEnterActiveVoicePip())
@@ -936,6 +939,9 @@ class MainActivity : AppCompatActivity() {
             onRequestStartScreenShare = ::requestStartScreenShare,
             onStopScreenShare = { VoiceSessionService.stopScreenShare(this) },
             onToggleScreenShareAudio = { enabled -> VoiceSessionService.setScreenShareDeviceAudio(this, enabled) },
+            onSetScreenShareWatch = { sessionId, shareKey, watch ->
+                VoiceSessionService.setScreenShareWatch(sessionId, shareKey, watch)
+            },
         )
         content.addView(activeVoicePane, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         container.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { topMargin = dp(6) })
@@ -1645,6 +1651,9 @@ class MainActivity : AppCompatActivity() {
         activeVoiceChannel = null; activeVoiceSpaceId = null
         refreshHomeBadges()
         VoiceSessionService.leave(this)
+        VoiceStateStore.reset()
+        voiceState = VoiceUiState()
+        syncPipParams()
         sessionStore.clear()
         BackspaceApi.clearAvatarCache()
         VoiceVolumeStore(this).clearAll()

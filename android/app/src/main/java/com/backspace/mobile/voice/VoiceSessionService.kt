@@ -30,6 +30,7 @@ import com.backspace.mobile.data.AppSettingsStore
 import com.backspace.mobile.net.BackspaceApi
 import com.twilio.audioswitch.AudioDevice
 import io.livekit.android.AudioOptions
+import io.livekit.android.ConnectOptions
 import io.livekit.android.LiveKit
 import io.livekit.android.LiveKitOverrides
 import io.livekit.android.RoomOptions
@@ -129,6 +130,7 @@ class VoiceSessionService : Service() {
     private val appliedGainsByTrackSid = HashMap<String, Double>()
     private val failedTrackReasons = HashMap<String, String>()
     private val attachedRenderers = LinkedHashMap<TextureViewRenderer, BoundRenderer>()
+    private val watchController = ScreenShareWatchController()
 
     private val micAudioCallback = object : AudioBufferCallback {
         private var lastMeterUpdateMs = 0L
@@ -380,7 +382,13 @@ class VoiceSessionService : Service() {
                 }
             }
 
-            lkRoom.connect(lk.url, lk.token)
+            lkRoom.connect(
+                url = lk.url,
+                token = lk.token,
+                options = ConnectOptions(
+                    autoSubscribe = false,
+                ),
+            )
             lkRoom.localParticipant.setMicrophoneEnabled(!startMuted)
             attachMicBufferCallback(lkRoom)
             refreshRoomState(lkRoom)
@@ -654,6 +662,7 @@ class VoiceSessionService : Service() {
             }
 
             is RoomEvent.Reconnecting -> {
+                watchController.onReconnecting()
                 val msg = loc().getString(R.string.voice_service_reconnecting)
                 VoiceStateStore.update { it.copy(phase = VoicePhase.RECONNECTING, message = msg) }
                 updateNotification(activeChannelName.orEmpty(), msg)
@@ -661,6 +670,8 @@ class VoiceSessionService : Service() {
 
             is RoomEvent.Reconnected -> {
                 appliedGainsByTrackSid.clear()
+                failedTrackReasons.clear()
+                watchController.onReconnected()
                 if (localScreenSharePhase == LocalScreenSharePhase.ACTIVE &&
                     lkRoom.localParticipant.getTrackPublication(Track.Source.SCREEN_SHARE)?.track == null
                 ) {
@@ -700,6 +711,7 @@ class VoiceSessionService : Service() {
 
             is RoomEvent.TrackUnpublished -> {
                 failedTrackReasons.remove(event.publication.sid)
+                watchController.onTrackUnpublished(event.publication.sid)
                 detachRenderersForTrack(event.publication.sid, event.publication.track as? RemoteVideoTrack)
                 appliedGainsByTrackSid.remove(event.publication.sid)
                 if (event.participant === lkRoom.localParticipant &&
@@ -751,6 +763,7 @@ class VoiceSessionService : Service() {
                 event.participant.trackPublications.values.forEach { pub ->
                     failedTrackReasons.remove(pub.sid)
                     appliedGainsByTrackSid.remove(pub.sid)
+                    watchController.onTrackUnpublished(pub.sid)
                     detachRenderersForTrack(pub.sid, pub.track as? RemoteVideoTrack)
                 }
                 if (!ScreenSharePolicy.isScreenShareAudioCompanionIdentity(event.participant.identity?.value)) {
@@ -768,9 +781,13 @@ class VoiceSessionService : Service() {
 
             is RoomEvent.TrackPublished -> {
                 if (isOwnScreenShareAudioCompanion(lkRoom, event.participant)) {
-                    (event.publication as? RemoteTrackPublication)?.let { runCatching { it.setSubscribed(false) } }
+                    (event.publication as? RemoteTrackPublication)?.let {
+                        if (it.subscribed) runCatching { it.setSubscribed(false) }
+                    }
                     return
                 }
+                failedTrackReasons.remove(event.publication.sid)
+                watchController.onTrackPublished(event.publication.sid)
                 refreshRoomState(lkRoom)
             }
 
@@ -820,52 +837,68 @@ class VoiceSessionService : Service() {
                     hasMicTrack = false,
                 )
             )
-            val companionAudioPubsByOwner = LinkedHashMap<String, MutableList<io.livekit.android.room.track.TrackPublication>>()
+            val remotePubsBySid = LinkedHashMap<String, io.livekit.android.room.track.TrackPublication>()
+            val participantDescriptors = ArrayList<RemoteParticipantDescriptor>()
             val primaryRemotes = ArrayList<io.livekit.android.room.participant.RemoteParticipant>()
             lkRoom.remoteParticipants.values.forEach { remote ->
-                val rawId = remote.identity?.value.orEmpty()
+                val rawId = remote.identity?.value?.trim().orEmpty()
+                val descriptorId = rawId.ifBlank { remote.sid.value }
+                val trackDescriptors = remote.trackPublications.values.map { pub ->
+                    remotePubsBySid[pub.sid] = pub
+                    val remotePub = pub as? RemoteTrackPublication
+                    RemoteTrackDescriptor(
+                        sid = pub.sid,
+                        kind = pub.kind,
+                        source = pub.source,
+                        subscribed = pub.subscribed,
+                        subscriptionAllowed = remotePub?.subscriptionAllowed ?: true,
+                        muted = pub.muted,
+                    )
+                }
+                participantDescriptors.add(
+                    RemoteParticipantDescriptor(
+                        identity = descriptorId,
+                        metadata = remote.metadata,
+                        tracks = trackDescriptors,
+                    )
+                )
                 val companionOwner = ScreenSharePolicy.screenShareAudioOwnerIdentity(rawId, remote.metadata)
-                if (companionOwner != null) {
-                    if (localRawId.isNotBlank() && companionOwner == localRawId) {
-                        // Never subscribe to or play back our own dedicated screen-share-audio publisher.
-                        remote.trackPublications.values.forEach { pub ->
-                            (pub.track as? RemoteAudioTrack)?.let { runCatching { it.setVolume(0.0) } }
-                            (pub as? RemoteTrackPublication)?.let {
-                                if (it.subscribed) runCatching { it.setSubscribed(false) }
-                            }
-                        }
-                    } else {
-                        val audioPubs = remote.trackPublications.values
-                            .filter { it.kind == Track.Kind.AUDIO && it.source == Track.Source.SCREEN_SHARE_AUDIO }
-                            .sortedBy { it.sid }
-                        if (audioPubs.isNotEmpty()) {
-                            companionAudioPubsByOwner.getOrPut(companionOwner) { mutableListOf() }.addAll(audioPubs)
-                        }
-                    }
-                } else {
+                if (companionOwner == null) {
                     primaryRemotes.add(remote)
                 }
             }
+
+            val reconcile = watchController.reconcile(
+                localIdentity = localRawId,
+                participants = participantDescriptors,
+            )
+
+            // Silence any audio track that is not desired (unwatched share audio or own companion)
+            // immediately while unsubscription completes.
+            reconcile.undesiredSubscribedAudioSids.forEach { sid ->
+                val pub = remotePubsBySid[sid]
+                (pub?.track as? RemoteAudioTrack)?.let { runCatching { it.setVolume(0.0) } }
+                appliedGainsByTrackSid.remove(sid)
+            }
+
+            reconcile.subscriptionChanges.forEach { decision ->
+                val remotePub = remotePubsBySid[decision.sid] as? RemoteTrackPublication ?: return@forEach
+                runCatching { remotePub.setSubscribed(decision.shouldSubscribe) }
+            }
+
             primaryRemotes.forEach { remote ->
-                val rawId = remote.identity?.value.orEmpty()
+                val rawId = remote.identity?.value?.trim().orEmpty()
+                val ownerKey = rawId.ifBlank { remote.sid.value }
                 val (uid, label) = parseIdentity(rawId, remote.name, l.getString(R.string.voice_service_participant_fallback))
                 val volumeKey = VoiceVolumeStore.volumeKeyFor(uid, rawId, remote.sid.value)
                 val pubs = remote.trackPublications.values
 
                 val micPubs = pubs.filter { it.kind == Track.Kind.AUDIO && it.source == Track.Source.MICROPHONE }
-                val directShareAudioPubs = pubs
-                    .filter { it.kind == Track.Kind.AUDIO && it.source == Track.Source.SCREEN_SHARE_AUDIO }
-                    .sortedBy { it.sid }
-                val companionShareAudioPubs = companionAudioPubsByOwner[rawId].orEmpty()
-                val shareAudioPubs = (directShareAudioPubs + companionShareAudioPubs).distinctBy { it.sid }
                 val unknownAudioPubs = pubs.filter {
                     it.kind == Track.Kind.AUDIO &&
                         it.source != Track.Source.MICROPHONE &&
                         it.source != Track.Source.SCREEN_SHARE_AUDIO
                 }
-                val screenVideoPubs = pubs
-                    .filter { it.kind == Track.Kind.VIDEO && it.source == Track.Source.SCREEN_SHARE }
-                    .sortedBy { it.sid }
 
                 val micMix = volumeStore.get(volumeKey, RemoteAudioTrackType.MICROPHONE)
                 val shareMix = volumeStore.get(volumeKey, RemoteAudioTrackType.SCREEN_SHARE_AUDIO)
@@ -876,15 +909,6 @@ class VoiceSessionService : Service() {
                         activeAudioSids.add(pub.sid)
                         nextAudioTracks
                             .getOrPut(volumeKey to RemoteAudioTrackType.MICROPHONE) { LinkedHashMap() }[pub.sid] = audioTrack
-                    }
-                }
-
-                shareAudioPubs.forEach { pub ->
-                    val audioTrack = pub.track as? RemoteAudioTrack ?: return@forEach
-                    if (pub.subscribed) {
-                        activeAudioSids.add(pub.sid)
-                        nextAudioTracks
-                            .getOrPut(volumeKey to RemoteAudioTrackType.SCREEN_SHARE_AUDIO) { LinkedHashMap() }[pub.sid] = audioTrack
                     }
                 }
 
@@ -905,77 +929,113 @@ class VoiceSessionService : Service() {
                     )
                 )
 
-                val ownerIdentity = rawId.ifBlank { label }
-                if (screenVideoPubs.isNotEmpty()) {
-                    screenVideoPubs.forEachIndexed { idx, videoPub ->
+                val ownerShares = reconcile.sharesByOwner[ownerKey].orEmpty()
+                ownerShares.forEach { pairedShare ->
+                    val videoPub = pairedShare.videoTrackSid?.let(remotePubsBySid::get)
+                    val audioPub = pairedShare.audioTrackSid?.let(remotePubsBySid::get)
+                    val watching = pairedShare.isWatching
+
+                    if (watching && audioPub != null && audioPub.subscribed && audioPub.sid in reconcile.desiredSubscribedSids) {
+                        val audioTrack = audioPub.track as? RemoteAudioTrack
+                        if (audioTrack != null) {
+                            activeAudioSids.add(audioPub.sid)
+                            nextAudioTracks
+                                .getOrPut(volumeKey to RemoteAudioTrackType.SCREEN_SHARE_AUDIO) { LinkedHashMap() }[audioPub.sid] = audioTrack
+                        }
+                    }
+
+                    if (videoPub != null) {
                         val remoteVideoPub = videoPub as? RemoteTrackPublication
                         val videoTrack = videoPub.track as? RemoteVideoTrack
                         val failure = failedTrackReasons[videoPub.sid]
                         val permissionDenied = remoteVideoPub != null && !remoteVideoPub.subscriptionAllowed
-                        val (videoState, videoMsg) = when {
-                            failure != null -> ScreenShareVideoState.UNSUPPORTED to l.getString(R.string.voice_service_share_play_failed, failure)
-                            permissionDenied -> ScreenShareVideoState.UNSUPPORTED to l.getString(R.string.voice_service_share_no_permission)
-                            videoPub.muted -> ScreenShareVideoState.MUTED to l.getString(R.string.voice_service_share_paused)
-                            videoTrack == null || !videoPub.subscribed -> ScreenShareVideoState.CONNECTING to l.getString(R.string.voice_service_share_connecting)
-                            videoTrack.streamState == Track.StreamState.PAUSED -> ScreenShareVideoState.PAUSED to l.getString(R.string.voice_service_share_video_paused)
-                            else -> ScreenShareVideoState.LIVE to null
+                        val (videoState, videoMsg) = if (!watching) {
+                            ScreenShareVideoState.NOT_WATCHING to l.getString(
+                                if (audioPub != null) R.string.voice_service_share_not_watching_with_audio
+                                else R.string.voice_service_share_not_watching,
+                            )
+                        } else {
+                            when {
+                                failure != null -> ScreenShareVideoState.UNSUPPORTED to l.getString(R.string.voice_service_share_play_failed, failure)
+                                permissionDenied -> ScreenShareVideoState.UNSUPPORTED to l.getString(R.string.voice_service_share_no_permission)
+                                videoPub.muted -> ScreenShareVideoState.MUTED to l.getString(R.string.voice_service_share_paused)
+                                videoTrack == null || !videoPub.subscribed -> ScreenShareVideoState.CONNECTING to l.getString(R.string.voice_service_share_connecting)
+                                videoTrack.streamState == Track.StreamState.PAUSED -> ScreenShareVideoState.PAUSED to l.getString(R.string.voice_service_share_video_paused)
+                                else -> ScreenShareVideoState.LIVE to null
+                            }
                         }
-                        if (videoTrack != null && videoPub.subscribed && !videoPub.muted && !permissionDenied && failure == null) {
+                        if (watching && videoTrack != null && videoPub.subscribed && !videoPub.muted && !permissionDenied && failure == null) {
                             nextVideoTracks[videoPub.sid] = videoTrack
                         }
 
-                        val pairedAudioPub = if (idx == 0) shareAudioPubs.firstOrNull() else shareAudioPubs.getOrNull(idx)
-                        val audioStatus = pairedAudioPub?.let { audioPub ->
-                            val remoteAudioPub = audioPub as? RemoteTrackPublication
-                            when {
-                                failedTrackReasons[audioPub.sid] != null -> l.getString(R.string.voice_service_share_audio_failed, failedTrackReasons[audioPub.sid])
-                                remoteAudioPub != null && !remoteAudioPub.subscriptionAllowed -> l.getString(R.string.voice_service_share_audio_no_permission)
-                                !audioPub.subscribed -> l.getString(R.string.voice_service_share_audio_connecting)
-                                else -> null
+                        val audioStatus = if (!watching) {
+                            null
+                        } else {
+                            audioPub?.let { pub ->
+                                val remoteAudioPub = pub as? RemoteTrackPublication
+                                when {
+                                    failedTrackReasons[pub.sid] != null -> l.getString(R.string.voice_service_share_audio_failed, failedTrackReasons[pub.sid])
+                                    remoteAudioPub != null && !remoteAudioPub.subscriptionAllowed -> l.getString(R.string.voice_service_share_audio_no_permission)
+                                    !pub.subscribed -> l.getString(R.string.voice_service_share_audio_connecting)
+                                    else -> null
+                                }
                             }
                         }
                         shareTiles.add(
                             VoiceScreenShareTile(
-                                key = "video:${videoPub.sid}",
-                                participantIdentity = ownerIdentity,
+                                key = pairedShare.key,
+                                participantIdentity = ownerKey,
                                 userId = uid,
                                 volumeKey = volumeKey,
                                 ownerName = label,
                                 videoTrackSid = videoPub.sid,
-                                audioTrackSid = pairedAudioPub?.sid,
+                                audioTrackSid = audioPub?.sid,
+                                isWatching = watching,
                                 videoState = videoState,
                                 videoStatusMessage = videoMsg,
-                                hasAudioTrack = pairedAudioPub != null,
-                                audioSubscribed = pairedAudioPub?.subscribed == true && pairedAudioPub.track is RemoteAudioTrack,
-                                audioMutedByPublisher = pairedAudioPub?.muted == true,
+                                hasAudioTrack = audioPub != null,
+                                audioSubscribed = watching && audioPub?.subscribed == true && audioPub.track is RemoteAudioTrack,
+                                audioMutedByPublisher = audioPub?.muted == true,
                                 audioVolumePercent = shareMix.volumePercent,
                                 audioMutedLocally = shareMix.muted,
                                 audioStatusMessage = audioStatus,
                             )
                         )
-                    }
-                } else if (shareAudioPubs.isNotEmpty()) {
-                    shareAudioPubs.forEach { audioPub ->
+                    } else if (audioPub != null) {
                         val remoteAudioPub = audioPub as? RemoteTrackPublication
-                        val audioStatus = when {
-                            failedTrackReasons[audioPub.sid] != null -> l.getString(R.string.voice_service_share_audio_failed, failedTrackReasons[audioPub.sid])
-                            remoteAudioPub != null && !remoteAudioPub.subscriptionAllowed -> l.getString(R.string.voice_service_share_audio_no_permission)
-                            !audioPub.subscribed -> l.getString(R.string.voice_service_share_audio_connecting)
-                            else -> null
+                        val (videoState, videoMsg, audioStatus) = if (!watching) {
+                            Triple(
+                                ScreenShareVideoState.NOT_WATCHING,
+                                l.getString(R.string.voice_service_share_audio_only_not_watching),
+                                null,
+                            )
+                        } else {
+                            val status = when {
+                                failedTrackReasons[audioPub.sid] != null -> l.getString(R.string.voice_service_share_audio_failed, failedTrackReasons[audioPub.sid])
+                                remoteAudioPub != null && !remoteAudioPub.subscriptionAllowed -> l.getString(R.string.voice_service_share_audio_no_permission)
+                                !audioPub.subscribed -> l.getString(R.string.voice_service_share_audio_connecting)
+                                else -> null
+                            }
+                            Triple(
+                                ScreenShareVideoState.UNSUPPORTED,
+                                l.getString(R.string.voice_service_share_audio_only),
+                                status,
+                            )
                         }
                         shareTiles.add(
                             VoiceScreenShareTile(
-                                key = "audio:${audioPub.sid}",
-                                participantIdentity = ownerIdentity,
+                                key = pairedShare.key,
+                                participantIdentity = ownerKey,
                                 userId = uid,
                                 volumeKey = volumeKey,
                                 ownerName = label,
                                 videoTrackSid = null,
                                 audioTrackSid = audioPub.sid,
-                                videoState = ScreenShareVideoState.UNSUPPORTED,
-                                videoStatusMessage = l.getString(R.string.voice_service_share_audio_only),
+                                isWatching = watching,
+                                videoState = videoState,
+                                videoStatusMessage = videoMsg,
                                 hasAudioTrack = true,
-                                audioSubscribed = audioPub.subscribed && audioPub.track is RemoteAudioTrack,
+                                audioSubscribed = watching && audioPub.subscribed && audioPub.track is RemoteAudioTrack,
                                 audioMutedByPublisher = audioPub.muted,
                                 audioVolumePercent = shareMix.volumePercent,
                                 audioMutedLocally = shareMix.muted,
@@ -1063,6 +1123,44 @@ class VoiceSessionService : Service() {
                 )
             }
         }
+    }
+
+    private fun setScreenShareWatchInternal(sessionId: Long, shareKey: String, watch: Boolean) {
+        val lkRoom = room ?: return
+        if (activeSessionId == 0L || (sessionId != 0L && activeSessionId != sessionId)) return
+        val currentTile = VoiceStateStore.state.value.screenShareTiles.firstOrNull { it.key == shareKey }
+        if (watch) {
+            val tile = currentTile ?: return
+            tile.videoTrackSid?.let {
+                failedTrackReasons.remove(it)
+                watchController.clearSubscriptionRequest(it)
+            }
+            tile.audioTrackSid?.let {
+                failedTrackReasons.remove(it)
+                watchController.clearSubscriptionRequest(it)
+            }
+            watchController.setWatching(
+                tileKey = tile.key,
+                ownerIdentity = tile.participantIdentity,
+                audioTrackSid = tile.audioTrackSid,
+                watch = true,
+            )
+        } else {
+            currentTile?.videoTrackSid?.let {
+                failedTrackReasons.remove(it)
+                detachRenderersForTrack(it, remoteScreenVideoTracks[it])
+            }
+            currentTile?.audioTrackSid?.let {
+                failedTrackReasons.remove(it)
+            }
+            watchController.setWatching(
+                tileKey = shareKey,
+                ownerIdentity = currentTile?.participantIdentity.orEmpty(),
+                audioTrackSid = currentTile?.audioTrackSid,
+                watch = false,
+            )
+        }
+        refreshRoomState(lkRoom)
     }
 
     private fun attachRendererInternal(sessionId: Long, trackSid: String, renderer: TextureViewRenderer): Boolean {
@@ -1917,6 +2015,7 @@ class VoiceSessionService : Service() {
         roomEventsJob = null
 
         releaseAllRenderers()
+        watchController.reset()
         remoteScreenVideoTracks.clear()
         remoteAudioTracksByKey.clear()
         appliedGainsByTrackSid.clear()
@@ -2187,6 +2286,21 @@ class VoiceSessionService : Service() {
         ) {
             if (Looper.myLooper() != Looper.getMainLooper()) return
             activeInstance?.detachRendererInternal(renderer, releaseRenderer)
+        }
+
+        fun setScreenShareWatch(
+            sessionId: Long,
+            shareKey: String,
+            watch: Boolean,
+        ) {
+            val service = activeInstance ?: return
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                service.setScreenShareWatchInternal(sessionId, shareKey, watch)
+            } else {
+                service.serviceScope.launch {
+                    service.setScreenShareWatchInternal(sessionId, shareKey, watch)
+                }
+            }
         }
 
         fun setRemoteAudioMix(

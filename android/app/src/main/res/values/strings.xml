@@ -369,6 +369,11 @@
     <string name="active_voice_confirmed_participants">확인된 참여자 · %1$s</string>
     <string name="active_voice_chat">채팅</string>
     <string name="active_voice_screen_share_header">화면 공유 · %1$d개</string>
+    <string name="active_voice_watch_share">시청하기</string>
+    <string name="active_voice_stop_watching_share">시청 중지</string>
+    <string name="active_voice_watch_share_desc">%1$s 화면 공유 시청하기</string>
+    <string name="active_voice_stop_watching_share_desc">%1$s 화면 공유 시청 중지</string>
+    <string name="active_voice_share_standby">공유 중</string>
     <string name="active_voice_expand">확대</string>
     <string name="active_voice_collapse">축소</string>
     <string name="active_voice_publisher_muted">공유자 음소거</string>
@@ -401,6 +406,9 @@
     <string name="voice_service_ws_closed">WebSocket 종료됨 (%1$d)</string>
     <string name="voice_service_join_send_failed">voice_join 전송 실패</string>
     <string name="voice_service_participant_fallback">참여자</string>
+    <string name="voice_service_share_not_watching">시청하기를 누르면 화면 공유 영상을 수신합니다</string>
+    <string name="voice_service_share_not_watching_with_audio">시청하기를 누르면 화면 공유 영상과 오디오를 함께 수신합니다</string>
+    <string name="voice_service_share_audio_only_not_watching">시청하기를 누르면 화면 공유 오디오를 수신합니다</string>
     <string name="voice_service_share_play_failed">화면 공유를 재생할 수 없습니다 (%1$s)</string>
     <string name="voice_service_share_no_permission">화면 공유 수신 권한이 없습니다</string>
     <string name="voice_service_share_paused">화면 공유가 일시 중지되었습니다</string>

@@ -369,6 +369,11 @@
     <string name="active_voice_confirmed_participants">Participants · %1$s</string>
     <string name="active_voice_chat">Chat</string>
     <string name="active_voice_screen_share_header">Screen Shares · %1$d</string>
+    <string name="active_voice_watch_share">Watch</string>
+    <string name="active_voice_stop_watching_share">Stop watching</string>
+    <string name="active_voice_watch_share_desc">Watch %1$s\'s screen share</string>
+    <string name="active_voice_stop_watching_share_desc">Stop watching %1$s\'s screen share</string>
+    <string name="active_voice_share_standby">Sharing</string>
     <string name="active_voice_expand">Expand</string>
     <string name="active_voice_collapse">Collapse</string>
     <string name="active_voice_publisher_muted">Muted by sharer</string>
@@ -401,6 +406,9 @@
     <string name="voice_service_ws_closed">WebSocket closed (%1$d)</string>
     <string name="voice_service_join_send_failed">Failed to send voice_join</string>
     <string name="voice_service_participant_fallback">Participant</string>
+    <string name="voice_service_share_not_watching">Tap Watch to receive this screen share video</string>
+    <string name="voice_service_share_not_watching_with_audio">Tap Watch to receive this screen share video and audio</string>
+    <string name="voice_service_share_audio_only_not_watching">Tap Watch to receive this screen share audio</string>
     <string name="voice_service_share_play_failed">Cannot play screen share (%1$s)</string>
     <string name="voice_service_share_no_permission">No permission to receive screen share</string>
     <string name="voice_service_share_paused">Screen share is paused</string>

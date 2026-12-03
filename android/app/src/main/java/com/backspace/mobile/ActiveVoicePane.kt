@@ -50,6 +50,7 @@ internal class ActiveVoicePane(
     private val onRequestStartScreenShare: (Boolean, ScreenShareQualityPreset) -> Unit = { _, _ -> },
     private val onStopScreenShare: () -> Unit = {},
     private val onToggleScreenShareAudio: (Boolean) -> Unit = {},
+    private val onSetScreenShareWatch: (Long, String, Boolean) -> Unit = { _, _, _ -> },
 ) : LinearLayout(act) {
 
     private val backCb = object : OnBackPressedCallback(false) {
@@ -295,27 +296,23 @@ internal class ActiveVoicePane(
             participantsHeader.visibility = GONE
             tilesContainer.visibility = GONE
             scrollContent.setPadding(0, 0, 0, 0)
-            if (hasShares) {
+            val preferredIndex = ScreenSharePolicy.selectPipScreenShareIndex(currentScreenShares)
+            val preferredKey = currentScreenShares.getOrNull(preferredIndex)?.key
+            val hasWatchedShareHolder = preferredKey != null && screenShareHolders.containsKey(preferredKey)
+            if (hasWatchedShareHolder) {
                 pipVoiceCard.visibility = GONE
                 scroll.visibility = VISIBLE
                 screenShareContainer.visibility = VISIBLE
-                val preferredIndex = ScreenSharePolicy.selectPipScreenShareIndex(currentScreenShares)
-                    .coerceAtLeast(0)
-                val preferredKey = currentScreenShares.getOrNull(preferredIndex)?.key
-                var shownAny = false
-                screenShareHolders.entries.forEachIndexed { idx, (key, holder) ->
-                    val showThis = if (preferredKey != null) key == preferredKey else idx == 0
+                screenShareHolders.entries.forEach { (key, holder) ->
+                    val showThis = key == preferredKey
                     holder.root.visibility = if (showThis) VISIBLE else GONE
-                    if (showThis) shownAny = true
                     holder.setPipMode(true)
                 }
-                if (!shownAny) {
-                    screenShareHolders.values.firstOrNull()?.let { holder ->
-                        holder.root.visibility = VISIBLE
-                        holder.setPipMode(true)
-                    }
-                }
             } else {
+                screenShareHolders.values.forEach { holder ->
+                    holder.root.visibility = GONE
+                    holder.setPipMode(true)
+                }
                 screenShareContainer.visibility = GONE
                 scroll.visibility = GONE
                 pipVoiceCard.visibility = VISIBLE
@@ -887,7 +884,7 @@ internal class ActiveVoicePane(
 
         screenShareHeader.text = act.getString(R.string.active_voice_screen_share_header, screenShares.size)
         screenShareHeader.visibility = if (inPipMode) GONE else VISIBLE
-        screenShareContainer.visibility = VISIBLE
+        screenShareContainer.visibility = if (inPipMode) GONE else VISIBLE
 
         screenShares.forEachIndexed { index, tile ->
             val holder = screenShareHolders.getOrPut(tile.key) { ScreenShareTileHolder(tile) }
@@ -912,11 +909,16 @@ internal class ActiveVoicePane(
     }
 
     private inner class ScreenShareTileHolder(initial: VoiceScreenShareTile) {
+        private var currentTileKey: String = initial.key
+        private var currentSessionId: Long = 0L
         private var currentVolumeKey: String = initial.volumeKey
         private var currentVolumePercent: Int = initial.audioVolumePercent
         private var currentMutedLocally: Boolean = initial.audioMutedLocally
         private var isDraggingSlider: Boolean = false
         private var expanded: Boolean = false
+        private var isTileWatching: Boolean = initial.isWatching
+        private var tileHasVideo: Boolean = initial.videoTrackSid != null
+        private var isVideoLive: Boolean = initial.videoState == ScreenShareVideoState.LIVE
         private var renderer: TextureViewRenderer? = null
         private var boundSessionId: Long = 0L
         private var boundTrackSid: String? = null
@@ -933,6 +935,8 @@ internal class ActiveVoicePane(
             text = act.getString(R.string.active_voice_expand)
             setPadding(dp(10), dp(5), dp(10), dp(5))
             background = rect(COLOR_SURFACE, COLOR_STROKE, 10)
+            isClickable = true
+            isFocusable = true
             setOnClickListener {
                 expanded = !expanded
                 applyViewportHeight()
@@ -942,11 +946,50 @@ internal class ActiveVoicePane(
             gravity = Gravity.CENTER
             setPadding(dp(16), dp(16), dp(16), dp(16))
         }
+        private val notWatchingHint = label(12.5f, COLOR_MUTED).apply {
+            gravity = Gravity.CENTER
+        }
+        private val watchBtn = label(13f, Color.WHITE, bold = true).apply {
+            text = act.getString(R.string.active_voice_watch_share)
+            gravity = Gravity.CENTER
+            setPadding(dp(20), dp(10), dp(20), dp(10))
+            background = rect(COLOR_ACCENT, null, 12)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener {
+                if (currentSessionId > 0L && currentTileKey.isNotBlank()) {
+                    onSetScreenShareWatch(currentSessionId, currentTileKey, true)
+                }
+            }
+        }
+        private val notWatchingOverlay = LinearLayout(act).apply {
+            orientation = VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(18), dp(16), dp(18))
+            visibility = GONE
+            addView(notWatchingHint, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(watchBtn, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(12) })
+        }
         private val videoBox = FrameLayout(act).apply {
             setBackgroundColor(COLOR_VIDEO_BG)
             clipChildren = true
             clipToPadding = true
             addView(statusOverlay, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT, Gravity.CENTER))
+            addView(notWatchingOverlay, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER))
+        }
+        private val stopWatchingBtn = label(12f, COLOR_ERR_FG, bold = true).apply {
+            text = act.getString(R.string.active_voice_stop_watching_share)
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = rect(COLOR_ERR_BG, COLOR_DANGER, 10)
+            isClickable = true
+            isFocusable = true
+            visibility = GONE
+            setOnClickListener {
+                if (currentSessionId > 0L && currentTileKey.isNotBlank()) {
+                    onSetScreenShareWatch(currentSessionId, currentTileKey, false)
+                }
+            }
         }
         private val audioPublisherMuteBadge = label(10f, COLOR_WARN, bold = true).apply {
             text = act.getString(R.string.active_voice_publisher_muted)
@@ -1056,7 +1099,8 @@ internal class ActiveVoicePane(
             setPadding(dp(12), dp(12), dp(12), dp(12))
             background = rect(COLOR_CARD, COLOR_STROKE, 18)
             addView(headerView, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
-            addView(videoBox, LayoutParams(MATCH_PARENT, normalViewportHeight()).apply { bottomMargin = dp(10) })
+            addView(videoBox, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
+            addView(stopWatchingBtn, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
             addView(audioSection, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
             addView(audioUnavailableView, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
@@ -1066,38 +1110,60 @@ internal class ActiveVoicePane(
             if (pip) {
                 root.setPadding(0, 0, 0, 0)
                 root.setBackgroundColor(COLOR_VIDEO_BG)
+                notWatchingOverlay.visibility = GONE
+                stopWatchingBtn.visibility = GONE
                 audioSection.visibility = GONE
                 audioUnavailableView.visibility = GONE
+                videoBox.minimumHeight = 0
                 val lp = videoBox.layoutParams as LayoutParams
                 lp.height = pipViewportHeight()
                 lp.bottomMargin = 0
                 videoBox.layoutParams = lp
             } else {
                 root.setPadding(dp(12), dp(12), dp(12), dp(12))
-                root.background = rect(COLOR_CARD, COLOR_STROKE, 18)
-                audioSection.visibility = if (tileHasAudio) VISIBLE else GONE
-                audioUnavailableView.visibility = if (tileHasAudio) GONE else VISIBLE
-                val lp = videoBox.layoutParams as LayoutParams
-                lp.height = if (expanded) expandedViewportHeight() else normalViewportHeight()
-                lp.bottomMargin = dp(10)
-                videoBox.layoutParams = lp
+                root.background = rect(
+                    fill = COLOR_CARD,
+                    stroke = if (isTileWatching && isVideoLive) COLOR_ACCENT else COLOR_STROKE,
+                    radiusDp = 18,
+                    strokeDp = if (isTileWatching && isVideoLive) 2 else 1,
+                )
+                notWatchingOverlay.visibility = if (isTileWatching) GONE else VISIBLE
+                stopWatchingBtn.visibility = if (isTileWatching) VISIBLE else GONE
+                audioSection.visibility = if (isTileWatching && tileHasAudio) VISIBLE else GONE
+                audioUnavailableView.visibility = if (isTileWatching && !tileHasAudio) VISIBLE else GONE
+                applyNonPipViewportLayout()
             }
         }
 
         fun bind(sessionId: Long, tile: VoiceScreenShareTile) {
+            currentSessionId = sessionId
+            currentTileKey = tile.key
             currentVolumeKey = tile.volumeKey
+            isTileWatching = tile.isWatching
+            tileHasVideo = tile.videoTrackSid != null
+            tileHasAudio = tile.hasAudioTrack
+            isVideoLive = tile.videoState == ScreenShareVideoState.LIVE
+
             val shareTitle = act.getString(R.string.active_voice_user_share_title, tile.ownerName)
             titleView.text = shareTitle
             root.contentDescription = shareTitle
+            watchBtn.contentDescription = act.getString(R.string.active_voice_watch_share_desc, tile.ownerName)
+            stopWatchingBtn.contentDescription = act.getString(R.string.active_voice_stop_watching_share_desc, tile.ownerName)
+
             if (!inPipMode) {
                 root.background = rect(
                     fill = COLOR_CARD,
-                    stroke = if (tile.videoState == ScreenShareVideoState.LIVE) COLOR_ACCENT else COLOR_STROKE,
+                    stroke = if (tile.isWatching && tile.videoState == ScreenShareVideoState.LIVE) COLOR_ACCENT else COLOR_STROKE,
                     radiusDp = 18,
-                    strokeDp = if (tile.videoState == ScreenShareVideoState.LIVE) 2 else 1,
+                    strokeDp = if (tile.isWatching && tile.videoState == ScreenShareVideoState.LIVE) 2 else 1,
                 )
             }
             when (tile.videoState) {
+                ScreenShareVideoState.NOT_WATCHING -> {
+                    badgeView.text = act.getString(R.string.active_voice_share_standby)
+                    badgeView.setTextColor(COLOR_LAVENDER)
+                    badgeView.background = rect(COLOR_SURFACE, COLOR_STROKE, 8)
+                }
                 ScreenShareVideoState.LIVE -> {
                     badgeView.text = "LIVE"
                     badgeView.setTextColor(Color.WHITE)
@@ -1119,7 +1185,32 @@ internal class ActiveVoicePane(
                     badgeView.background = rect(COLOR_ERR_BG, COLOR_DANGER, 8)
                 }
             }
+
+            if (!tile.isWatching) {
+                expanded = false
+                expandBtn.text = act.getString(R.string.active_voice_expand)
+                expandBtn.visibility = GONE
+                detachAndReleaseRenderer()
+                renderFailed = false
+                statusOverlay.visibility = GONE
+                notWatchingHint.text = tile.videoStatusMessage?.takeIf { it.isNotBlank() }
+                    ?: act.getString(
+                        if (tile.hasAudioTrack) R.string.voice_service_share_not_watching_with_audio
+                        else R.string.voice_service_share_not_watching,
+                    )
+                notWatchingOverlay.visibility = if (inPipMode) GONE else VISIBLE
+                stopWatchingBtn.visibility = GONE
+                audioSection.visibility = GONE
+                audioUnavailableView.visibility = GONE
+                if (!inPipMode) {
+                    applyNonPipViewportLayout()
+                }
+                return
+            }
+
+            notWatchingOverlay.visibility = GONE
             expandBtn.visibility = if (tile.videoTrackSid != null) VISIBLE else GONE
+            stopWatchingBtn.visibility = if (inPipMode) GONE else VISIBLE
 
             val sid = tile.videoTrackSid
             val wantVideo = sessionId > 0L &&
@@ -1154,7 +1245,6 @@ internal class ActiveVoicePane(
                 statusOverlay.visibility = VISIBLE
             }
 
-            tileHasAudio = tile.hasAudioTrack
             if (!tile.hasAudioTrack) {
                 audioSection.visibility = GONE
                 audioUnavailableView.visibility = if (inPipMode) GONE else VISIBLE
@@ -1172,6 +1262,9 @@ internal class ActiveVoicePane(
                 }
                 audioStatusView.text = tile.audioStatusMessage.orEmpty()
                 audioStatusView.visibility = if (tile.audioStatusMessage.isNullOrBlank()) GONE else VISIBLE
+            }
+            if (!inPipMode) {
+                applyNonPipViewportLayout()
             }
         }
 
@@ -1197,11 +1290,29 @@ internal class ActiveVoicePane(
             audioPercentView.setTextColor(if (effectivelyMuted) COLOR_WARN else COLOR_LAVENDER)
         }
 
+        private fun applyNonPipViewportLayout() {
+            val lp = videoBox.layoutParams as LayoutParams
+            if (!isTileWatching) {
+                videoBox.minimumHeight = dp(120)
+                lp.height = WRAP_CONTENT
+                lp.bottomMargin = 0
+            } else {
+                videoBox.minimumHeight = 0
+                lp.height = when {
+                    !tileHasVideo -> dp(128)
+                    expanded -> expandedViewportHeight()
+                    else -> normalViewportHeight()
+                }
+                lp.bottomMargin = dp(10)
+            }
+            videoBox.layoutParams = lp
+        }
+
         private fun applyViewportHeight() {
             expandBtn.text = act.getString(if (expanded) R.string.active_voice_collapse else R.string.active_voice_expand)
-            val lp = videoBox.layoutParams
-            lp.height = if (expanded) expandedViewportHeight() else normalViewportHeight()
-            videoBox.layoutParams = lp
+            if (!inPipMode) {
+                applyNonPipViewportLayout()
+            }
         }
 
         private fun normalViewportHeight(): Int = dp(220)

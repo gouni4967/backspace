@@ -749,9 +749,23 @@ class ScreenShareAndAudioTest {
     }
 
     @Test
-    fun selectPipScreenShareIndex_prefersLiveVideoOverAudioOnlyOrPaused() {
+    fun selectPipScreenShareIndex_selectsOnlyWatchedSharesAndPrefersLiveVideo() {
         assertEquals(-1, ScreenSharePolicy.selectPipScreenShareIndex(emptyList()))
+        assertFalse(ScreenSharePolicy.hasWatchedScreenShare(emptyList()))
+        assertFalse(ScreenSharePolicy.hasWatchedVideoScreenShare(emptyList()))
 
+        val unwatchedLive = VoiceScreenShareTile(
+            key = "video:v0",
+            participantIdentity = "u0:dave",
+            userId = "u0",
+            volumeKey = "uid:u0",
+            ownerName = "Dave",
+            videoTrackSid = "v0",
+            audioTrackSid = "a0",
+            isWatching = false,
+            videoState = ScreenShareVideoState.NOT_WATCHING,
+            hasAudioTrack = true,
+        )
         val audioOnly = VoiceScreenShareTile(
             key = "audio:a1",
             participantIdentity = "u1:alice",
@@ -760,6 +774,7 @@ class ScreenShareAndAudioTest {
             ownerName = "Alice",
             videoTrackSid = null,
             audioTrackSid = "a1",
+            isWatching = true,
             videoState = ScreenShareVideoState.UNSUPPORTED,
             hasAudioTrack = true,
         )
@@ -771,6 +786,7 @@ class ScreenShareAndAudioTest {
             ownerName = "Bob",
             videoTrackSid = "v1",
             audioTrackSid = null,
+            isWatching = true,
             videoState = ScreenShareVideoState.PAUSED,
         )
         val liveVideo = VoiceScreenShareTile(
@@ -781,13 +797,23 @@ class ScreenShareAndAudioTest {
             ownerName = "Carol",
             videoTrackSid = "v2",
             audioTrackSid = "a2",
+            isWatching = true,
             videoState = ScreenShareVideoState.LIVE,
             hasAudioTrack = true,
         )
 
-        assertEquals(2, ScreenSharePolicy.selectPipScreenShareIndex(listOf(audioOnly, pausedVideo, liveVideo)))
-        assertEquals(1, ScreenSharePolicy.selectPipScreenShareIndex(listOf(audioOnly, pausedVideo)))
-        assertEquals(0, ScreenSharePolicy.selectPipScreenShareIndex(listOf(audioOnly)))
+        // Unwatched shares are never selected for PiP
+        assertEquals(-1, ScreenSharePolicy.selectPipScreenShareIndex(listOf(unwatchedLive)))
+        assertFalse(ScreenSharePolicy.hasWatchedScreenShare(listOf(unwatchedLive)))
+        assertFalse(ScreenSharePolicy.hasWatchedVideoScreenShare(listOf(unwatchedLive)))
+
+        // Watched shares prefer LIVE video > PAUSED video > audio-only, skipping unwatched tiles
+        assertEquals(3, ScreenSharePolicy.selectPipScreenShareIndex(listOf(unwatchedLive, audioOnly, pausedVideo, liveVideo)))
+        assertEquals(2, ScreenSharePolicy.selectPipScreenShareIndex(listOf(unwatchedLive, audioOnly, pausedVideo)))
+        assertEquals(1, ScreenSharePolicy.selectPipScreenShareIndex(listOf(unwatchedLive, audioOnly)))
+        assertTrue(ScreenSharePolicy.hasWatchedScreenShare(listOf(unwatchedLive, audioOnly)))
+        assertFalse(ScreenSharePolicy.hasWatchedVideoScreenShare(listOf(unwatchedLive, audioOnly)))
+        assertTrue(ScreenSharePolicy.hasWatchedVideoScreenShare(listOf(unwatchedLive, pausedVideo)))
     }
 
     @Test
