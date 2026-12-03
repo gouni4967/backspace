@@ -922,6 +922,31 @@ object BackspaceApi {
         return bitmap
     }
 
+    internal suspend fun collectSticker(auth: String, sticker: String, name: String) = withContext(Dispatchers.IO) {
+        val asset = stickerAsset(sticker) ?: throw IOException(AppStrings.get(R.string.chat_sticker_save_failed))
+        postSticker(auth, apiUrl("stickers", asset.pathSegments.last().removeSuffix(".webp"), "collect").build(),
+            JSONObject().put("token", sticker).put("name", name))
+    }
+
+    internal suspend fun uploadSticker(
+        auth: String,
+        resolver: android.content.ContentResolver,
+        uri: android.net.Uri,
+        name: String,
+    ) = withContext(Dispatchers.IO) {
+        val bytes = readBoundedBytes(resolver, uri, 5 * 1024 * 1024)
+        if (bytes.isEmpty()) throw IOException(AppStrings.get(R.string.chat_sticker_save_failed))
+        val payload = JSONObject().put("name", name)
+            .put("image", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+        postSticker(auth, apiUrl("stickers").build(), payload)
+    }
+
+    private fun postSticker(auth: String, url: okhttp3.HttpUrl, payload: JSONObject) {
+        val request = Request.Builder().url(url).header("Authorization", "Bearer $auth")
+            .post(payload.toString().toRequestBody(jsonMediaType)).build()
+        executeForBody(request)
+    }
+
     internal suspend fun listStickerTokens(token: String): List<Pair<String, String>> = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(apiUrl("stickers").build())
             .header("Authorization", "Bearer $token").build()
