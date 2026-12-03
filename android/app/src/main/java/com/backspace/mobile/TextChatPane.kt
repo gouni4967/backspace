@@ -102,6 +102,19 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
     private val documentPicker = act.registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         onDocumentsPicked(uris)
     }
+    private var stickerDocumentRequest: Pair<String, Int>? = null
+    private val stickerDocumentPicker = act.registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val (auth, generation) = stickerDocumentRequest ?: return@registerForActivityResult
+        stickerDocumentRequest = null
+        if (uri != null && token == auth && draftSessionGen == generation) {
+            promptStickerName { name ->
+                saveSticker(auth, generation, reopenPicker = true) {
+                    BackspaceApi.uploadSticker(auth, act.contentResolver, uri, name)
+                }
+            }
+        }
+    }
+
     private val photoPicker = act.registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
         onDocumentsPicked(uris)
     }
@@ -534,6 +547,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
     private fun dismissParityDialogs() {
         stickerDialog?.dismiss()
         stickerDialog = null
+        stickerDocumentRequest = null
         actionDialog?.dismiss(); actionDialog = null
         reactionPickerDialog?.dismiss(); reactionPickerDialog = null
         editDialog?.dismiss(); editDialog = null; editingMessageId = null
@@ -1710,6 +1724,52 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                 .onFailure { if (req == loadReq && ch?.id == c.id && token == auth) { val m = it.message ?: act.getString(R.string.chat_load_messages_failed); setStatus(m); render(error = m, preserveScroll = background) } }
         }
     }
+    private fun promptStickerName(onSave: (String) -> Unit) {
+        val nameField = android.widget.EditText(act).apply {
+            hint = act.getString(R.string.chat_sticker_name)
+            setSingleLine(true)
+            filters = arrayOf(android.text.InputFilter.LengthFilter(100))
+        }
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(act)
+            .setTitle(R.string.chat_sticker_name)
+            .setView(nameField)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.chat_sticker_save, null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+                val name = nameField.text.toString().trim()
+                if (name.isBlank()) nameField.error = act.getString(R.string.chat_sticker_name)
+                else {
+                    dialog.dismiss()
+                    onSave(name)
+                }
+            }
+        }
+        stickerDialog?.dismiss()
+        stickerDialog = dialog
+        dialog.show()
+    }
+
+    private fun saveSticker(auth: String, generation: Int, reopenPicker: Boolean = false, save: suspend () -> Unit) {
+        if (token != auth || draftSessionGen != generation) return
+        act.lifecycleScope.launch {
+            try {
+                save()
+                if (token == auth && draftSessionGen == generation) {
+                    android.widget.Toast.makeText(act, R.string.chat_sticker_saved, android.widget.Toast.LENGTH_SHORT).show()
+                    if (reopenPicker) openStickerPicker()
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (token == auth && draftSessionGen == generation) {
+                    setStatus(error.message ?: act.getString(R.string.chat_sticker_save_failed))
+                }
+            }
+        }
+    }
+
     private fun openStickerPicker() {
         val auth = token ?: return
         val channel = ch ?: return
@@ -1723,6 +1783,12 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                 val builder = androidx.appcompat.app.AlertDialog.Builder(act)
                     .setTitle(R.string.chat_choose_sticker)
                     .setNegativeButton(android.R.string.cancel, null)
+                    .setNeutralButton(R.string.chat_sticker_add_photo) { _, _ ->
+                        if (token == auth && draftSessionGen == generation) {
+                            stickerDocumentRequest = auth to generation
+                            stickerDocumentPicker.launch(arrayOf("image/png", "image/jpeg", "image/webp", "image/gif"))
+                        }
+                    }
                 if (stickers.isEmpty()) {
                     stickerDialog = builder.setMessage(R.string.chat_no_stickers).show()
                     return@onSuccess
@@ -2078,6 +2144,14 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
             val picture = android.widget.ImageView(act).apply {
                 contentDescription = act.getString(R.string.chat_choose_sticker)
                 scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+            }
+            picture.setOnLongClickListener {
+                val auth = token ?: return@setOnLongClickListener false
+                val generation = draftSessionGen
+                promptStickerName { name ->
+                    saveSticker(auth, generation) { BackspaceApi.collectSticker(auth, sticker, name) }
+                }
+                true
             }
             messageRow.addView(picture, LayoutParams(act.dp(120), act.dp(120)))
             val generation = renderImageGen
