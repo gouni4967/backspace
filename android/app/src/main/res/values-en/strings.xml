@@ -949,4 +949,15 @@
     <string name="space_manage_empty">There are no items you can manage.</string>
     <string name="space_manage_failed">Could not complete the operation.</string>
     <string name="voice_user_camera">%1$s camera</string>
+    <string name="space_manage_role_permissions">Role permissions</string>
+    <string name="space_perm_admin">Administrator</string>
+    <string name="space_perm_view">View channels</string>
+    <string name="space_perm_send">Send messages</string>
+    <string name="space_perm_messages">Manage messages</string>
+    <string name="space_perm_files">Attach files</string>
+    <string name="space_perm_history">Read message history</string>
+    <string name="space_perm_reactions">Add reactions</string>
+    <string name="space_perm_connect">Join voice channels</string>
+    <string name="space_perm_speak">Speak</string>
+    <string name="space_perm_stream">Share screen</string>
 </resources>
