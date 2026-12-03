@@ -44,6 +44,7 @@ data class SpaceDetail(
     val categories: List<CategoryItem>,
     val channels: List<ChannelItem>,
     val members: List<SpaceMemberItem> = emptyList(),
+    val isAdministrator: Boolean = false,
 )
 data class ChatAttachment(
     val filename: String,
