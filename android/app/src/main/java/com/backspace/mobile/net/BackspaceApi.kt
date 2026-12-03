@@ -219,7 +219,10 @@ object BackspaceApi {
                 add(com.backspace.mobile.data.SpaceMemberItem(uid, name))
             }
         } }
-        com.backspace.mobile.data.SpaceDetail(cats, chs, members)
+        val isAdministrator = json.optString("myPermissions").toBigIntegerOrNull()?.let {
+            it.signum() >= 0 && it.testBit(0)
+        } == true
+        com.backspace.mobile.data.SpaceDetail(cats, chs, members, isAdministrator)
     }
     internal suspend fun spaceAdminRequest(
         token: String,
