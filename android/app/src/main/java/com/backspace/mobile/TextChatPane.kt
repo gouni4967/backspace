@@ -1723,13 +1723,52 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                 val builder = androidx.appcompat.app.AlertDialog.Builder(act)
                     .setTitle(R.string.chat_choose_sticker)
                     .setNegativeButton(android.R.string.cancel, null)
-                if (stickers.isEmpty()) builder.setMessage(R.string.chat_no_stickers)
-                else builder.setItems(stickers.map { it.first }.toTypedArray()) { _, index ->
-                    if (token == auth && draftSessionGen == generation && ch?.id == channel.id) {
-                        send(stickers[index].second)
-                    }
+                if (stickers.isEmpty()) {
+                    stickerDialog = builder.setMessage(R.string.chat_no_stickers).show()
+                    return@onSuccess
                 }
-                stickerDialog = builder.show()
+                val images = mutableListOf<Job>()
+                val list = LinearLayout(act).apply {
+                    orientation = VERTICAL
+                    setPadding(act.dp(8), act.dp(8), act.dp(8), act.dp(8))
+                }
+                val scroll = ScrollView(act).apply {
+                    addView(list, ViewGroup.LayoutParams(-1, -2))
+                }
+                val dialog = builder.setView(scroll).create()
+                stickers.chunked(3).forEach { row ->
+                    list.addView(LinearLayout(act).apply {
+                        row.forEach { (name, value) ->
+                            val cell = LinearLayout(act).apply {
+                                orientation = VERTICAL
+                                gravity = Gravity.CENTER
+                                contentDescription = name
+                                isFocusable = true
+                                setOnClickListener {
+                                    dialog.dismiss()
+                                    if (token == auth && draftSessionGen == generation && ch?.id == channel.id) send(value)
+                                }
+                            }
+                            val image = android.widget.ImageView(act).apply {
+                                scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                            }
+                            cell.addView(image, LayoutParams(act.dp(56), act.dp(56)))
+                            cell.addView(act.label(name, 11f, C_TEXT).apply {
+                                maxLines = 1
+                                ellipsize = android.text.TextUtils.TruncateAt.END
+                            }, LayoutParams(-1, -2))
+                            addView(cell, LayoutParams(0, act.dp(82), 1f))
+                            images.add(act.lifecycleScope.launch {
+                                val bitmap = runCatching { BackspaceApi.loadSticker(value) }.getOrNull()
+                                if (bitmap != null && dialog.isShowing) image.setImageBitmap(bitmap)
+                            })
+                        }
+                        repeat(3 - row.size) { addView(View(act), LayoutParams(0, 0, 1f)) }
+                    })
+                }
+                dialog.setOnDismissListener { images.forEach { it.cancel() } }
+                stickerDialog = dialog
+                dialog.show()
             }.onFailure { setStatus(act.getString(R.string.chat_sticker_load_failed)) }
         }
     }
