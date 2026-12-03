@@ -36,6 +36,7 @@ internal class SpaceManagementDialog(
 
     fun open() {
         load { detail ->
+            if (!can(detail, 0)) return@load
             val choices = buildList<Pair<String, () -> Unit>> {
                 if (can(detail, 2)) {
                     add(activity.getString(R.string.space_manage_channels) to { channels(detail) })
