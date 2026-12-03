@@ -1727,7 +1727,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                     stickerDialog = builder.setMessage(R.string.chat_no_stickers).show()
                     return@onSuccess
                 }
-                val images = mutableListOf<Job>()
+                val images = mutableListOf<kotlinx.coroutines.Job>()
                 val list = LinearLayout(act).apply {
                     orientation = VERTICAL
                     setPadding(act.dp(8), act.dp(8), act.dp(8), act.dp(8))
