@@ -131,6 +131,32 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var pendingCallCameraSession = 0L
+    private val callCameraPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val requestedSession = pendingCallCameraSession
+        pendingCallCameraSession = 0L
+        val state = VoiceStateStore.state.value
+        if (granted && requestedSession != 0L && state.sessionId == requestedSession &&
+            state.phase == VoicePhase.CONNECTED
+        ) VoiceSessionService.setCameraEnabled(this, true)
+    }
+
+    private fun toggleCallCamera() {
+        val state = VoiceStateStore.state.value
+        if (state.cameraChanging) return
+        if (state.cameraEnabled) VoiceSessionService.setCameraEnabled(this, false)
+        else if (state.phase == VoicePhase.CONNECTED) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                VoiceSessionService.setCameraEnabled(this, true)
+            } else {
+                pendingCallCameraSession = state.sessionId
+                callCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+        }
+    }
+
     private val settingsCameraPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -551,6 +577,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         ActiveConversationTracker.setForeground(false)
+        val call = VoiceStateStore.state.value
+        if (call.cameraEnabled || call.cameraChanging) VoiceSessionService.setCameraEnabled(this, false)
         if (::settingsPane.isInitialized) settingsPane.onHostStop()
         if (::activeVoicePane.isInitialized) activeVoicePane.releaseRenderers()
         dmRetry?.cancel()
@@ -934,6 +962,15 @@ class MainActivity : AppCompatActivity() {
                 marginStart = dp(8)
             })
         }
+        val spaceManageButton = styledButton(getString(R.string.space_manage_title), COLOR_SURFACE) {
+            val auth = session ?: return@styledButton
+            val id = selectedSpaceId ?: return@styledButton
+            SpaceManagementDialog(this, auth, id,
+                isCurrent = { session?.token == auth.token && selectedSpaceId == id },
+                onChanged = { loadVoiceChannels(id) },
+                onInvite = ::shareSpaceInvite,
+            ).open()
+        }
         val channelsScroll = ScrollView(this)
         channelsList = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1030,6 +1067,7 @@ class MainActivity : AppCompatActivity() {
             addView(spaceTitle, LinearLayout.LayoutParams(MATCH, WRAP))
             addView(statusBannerText, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) })
             addView(spaceActions, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
+            addView(spaceManageButton, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(8) })
             addView(channelsScroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
         }
         val navigationLayer = android.widget.FrameLayout(this)
@@ -1109,6 +1147,7 @@ class MainActivity : AppCompatActivity() {
             onToggleRemoteMicsMute = { VoiceSessionService.toggleRemoteMicsMuted(this) },
             onHangUp = { leaveActiveVoice() },
             onOpenChat = { openActiveVoiceChat() },
+            onToggleCamera = ::toggleCallCamera,
             onVisibilityChanged = {
                 renderVoiceBar()
                 syncPipParams()

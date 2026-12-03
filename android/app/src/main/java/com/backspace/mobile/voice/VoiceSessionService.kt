@@ -132,6 +132,10 @@ class VoiceSessionService : Service() {
     private val failedTrackReasons = HashMap<String, String>()
     private val attachedRenderers = LinkedHashMap<TextureViewRenderer, BoundRenderer>()
     private val watchController = ScreenShareWatchController()
+    private var cameraForeground = false
+    private var cameraWanted = false
+    private val watchedCameras = HashSet<String>()
+    private val cameraSubscriptions = HashMap<String, Boolean>()
 
     private val micAudioCallback = object : AudioBufferCallback {
         private var lastMeterUpdateMs = 0L
@@ -250,6 +254,11 @@ class VoiceSessionService : Service() {
                 serviceScope.launch {
                     toggleMute()
                 }
+            }
+
+            ACTION_SET_CAMERA -> {
+                cameraWanted = intent.getBooleanExtra(EXTRA_CAMERA_ENABLED, false)
+                serviceScope.launch { updateCameraCapture() }
             }
 
             ACTION_TOGGLE_REMOTE_MICS_MUTE -> {
@@ -684,6 +693,7 @@ class VoiceSessionService : Service() {
                 appliedGainsByTrackSid.clear()
                 failedTrackReasons.clear()
                 watchController.onReconnected()
+                cameraSubscriptions.clear()
                 if (localScreenSharePhase == LocalScreenSharePhase.ACTIVE &&
                     lkRoom.localParticipant.getTrackPublication(Track.Source.SCREEN_SHARE)?.track == null
                 ) {
@@ -842,6 +852,7 @@ class VoiceSessionService : Service() {
         val nextAudioTracks = LinkedHashMap<Pair<String, RemoteAudioTrackType>, MutableMap<String, RemoteAudioTrack>>()
         val activeAudioSids = HashSet<String>()
         val shareTiles = mutableListOf<VoiceScreenShareTile>()
+        val availableCameraSids = HashSet<String>()
 
         val l = loc()
         val tiles = buildList {
@@ -867,7 +878,7 @@ class VoiceSessionService : Service() {
             lkRoom.remoteParticipants.values.forEach { remote ->
                 val rawId = remote.identity?.value?.trim().orEmpty()
                 val descriptorId = rawId.ifBlank { remote.sid.value }
-                val trackDescriptors = remote.trackPublications.values.map { pub ->
+                val trackDescriptors = remote.trackPublications.values.filter { it.source != Track.Source.CAMERA }.map { pub ->
                     remotePubsBySid[pub.sid] = pub
                     val remotePub = pub as? RemoteTrackPublication
                     RemoteTrackDescriptor(
@@ -916,6 +927,30 @@ class VoiceSessionService : Service() {
                 val (uid, label) = parseIdentity(rawId, remote.name, l.getString(R.string.voice_service_participant_fallback))
                 val volumeKey = VoiceVolumeStore.volumeKeyFor(uid, rawId, remote.sid.value)
                 val pubs = remote.trackPublications.values
+                for (pub in pubs.filterIsInstance<RemoteTrackPublication>()) {
+                    if (pub.source != Track.Source.CAMERA || pub.kind != Track.Kind.VIDEO) continue
+                    val sid = pub.sid
+                    val watching = sid in watchedCameras
+                    val subscribe = watching && pub.subscriptionAllowed && !pub.muted
+                    if (!pub.muted) availableCameraSids.add(sid)
+                    if (cameraSubscriptions[sid] != subscribe &&
+                        runCatching { pub.setSubscribed(subscribe) }.isSuccess
+                    ) cameraSubscriptions[sid] = subscribe
+                    if (pub.muted) continue
+                    val video = pub.track as? RemoteVideoTrack
+                    if (subscribe && video != null) nextVideoTracks[sid] = video
+                    shareTiles.add(VoiceScreenShareTile(
+                        key = "camera:" + sid, participantIdentity = ownerKey, userId = uid,
+                        volumeKey = volumeKey, ownerName = label, videoTrackSid = sid, audioTrackSid = null,
+                        isWatching = watching, isCamera = true,
+                        videoState = when {
+                            !watching -> ScreenShareVideoState.NOT_WATCHING
+                            !pub.subscriptionAllowed -> ScreenShareVideoState.UNSUPPORTED
+                            video == null -> ScreenShareVideoState.CONNECTING
+                            else -> ScreenShareVideoState.LIVE
+                        },
+                    ))
+                }
 
                 val micPubs = pubs.filter { it.kind == Track.Kind.AUDIO && it.source == Track.Source.MICROPHONE }
                 val unknownAudioPubs = pubs.filter {
@@ -1073,6 +1108,8 @@ class VoiceSessionService : Service() {
 
         remoteScreenVideoTracks.clear()
         remoteScreenVideoTracks.putAll(nextVideoTracks)
+        watchedCameras.retainAll(availableCameraSids)
+        cameraSubscriptions.keys.retainAll(availableCameraSids)
         reconcileAttachedRenderers(nextVideoTracks)
 
         remoteAudioTracksByKey.clear()
@@ -1162,6 +1199,13 @@ class VoiceSessionService : Service() {
         val lkRoom = room ?: return
         if (activeSessionId == 0L || (sessionId != 0L && activeSessionId != sessionId)) return
         val currentTile = VoiceStateStore.state.value.screenShareTiles.firstOrNull { it.key == shareKey }
+        if (currentTile?.isCamera == true) {
+            val sid = currentTile.videoTrackSid ?: return
+            if (watch) watchedCameras.add(sid) else watchedCameras.remove(sid)
+            cameraSubscriptions.remove(sid)
+            refreshRoomState(lkRoom)
+            return
+        }
         if (watch) {
             val tile = currentTile ?: return
             tile.videoTrackSid?.let {
@@ -1331,6 +1375,32 @@ class VoiceSessionService : Service() {
         val identityName = if (colon >= 0) clean.substring(colon + 1).trim() else clean
         val displayName = explicitName?.trim()?.takeIf { it.isNotEmpty() } ?: identityName.ifEmpty { fallback }
         return userId to displayName
+    }
+
+    private suspend fun updateCameraCapture() {
+        val current = room ?: return
+        val state = VoiceStateStore.state.value
+        if (state.cameraChanging || state.cameraEnabled == cameraWanted) return
+        val enabled = cameraWanted
+        if (enabled && (state.phase != VoicePhase.CONNECTED ||
+            androidx.core.content.ContextCompat.checkSelfPermission(this, android.Manifest.permission.CAMERA) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED)
+        ) return
+        VoiceStateStore.update { it.copy(cameraChanging = true) }
+        if (enabled) cameraForeground = true
+        val result = runCatching {
+            if (enabled) updateForegroundService(mediaProjectionForegroundActive, currentNotificationStatusText())
+            current.localParticipant.setCameraEnabled(enabled)
+        }
+        if (room !== current) return
+        val active = current.localParticipant.getTrackPublication(Track.Source.CAMERA)?.let {
+            it.track != null && !it.muted
+        } == true
+        cameraForeground = active
+        if (!active) runCatching { updateForegroundService(mediaProjectionForegroundActive, currentNotificationStatusText()) }
+        VoiceStateStore.update { it.copy(cameraEnabled = active, cameraChanging = false,
+            message = if (result.isFailure || enabled != active) loc().getString(R.string.voice_camera_failed) else it.message) }
+        if (cameraWanted != enabled) updateCameraCapture()
     }
 
     private suspend fun toggleMute() {
@@ -2062,6 +2132,10 @@ class VoiceSessionService : Service() {
 
         releaseAllRenderers()
         watchController.reset()
+        watchedCameras.clear()
+        cameraSubscriptions.clear()
+        cameraWanted = false
+        cameraForeground = false
         remoteScreenVideoTracks.clear()
         remoteAudioTracksByKey.clear()
         appliedGainsByTrackSid.clear()
@@ -2141,7 +2215,10 @@ class VoiceSessionService : Service() {
 
     private fun updateForegroundService(includeMediaProjection: Boolean, statusText: String) {
         ensureNotificationChannel()
-        val type = ScreenSharePolicy.foregroundServiceTypeFor(Build.VERSION.SDK_INT, includeMediaProjection)
+        val baseType = ScreenSharePolicy.foregroundServiceTypeFor(Build.VERSION.SDK_INT, includeMediaProjection)
+        val type = if (cameraForeground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            baseType or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        } else baseType
         ServiceCompat.startForeground(
             this,
             NOTIFICATION_ID,
@@ -2244,6 +2321,14 @@ class VoiceSessionService : Service() {
 
         const val ACTION_JOIN = "com.backspace.mobile.action.JOIN"
         const val ACTION_LEAVE = "com.backspace.mobile.action.LEAVE"
+        private const val ACTION_SET_CAMERA = "com.backspace.mobile.action.SET_CAMERA"
+        private const val EXTRA_CAMERA_ENABLED = "camera_enabled"
+
+        fun setCameraEnabled(context: Context, enabled: Boolean) {
+            context.startService(Intent(context, VoiceSessionService::class.java)
+                .setAction(ACTION_SET_CAMERA).putExtra(EXTRA_CAMERA_ENABLED, enabled))
+        }
+
         const val ACTION_TOGGLE_MUTE = "com.backspace.mobile.action.TOGGLE_MUTE"
         const val ACTION_TOGGLE_REMOTE_MICS_MUTE = "com.backspace.mobile.action.TOGGLE_REMOTE_MICS_MUTE"
         const val ACTION_START_SCREEN_SHARE = "com.backspace.mobile.action.START_SCREEN_SHARE"

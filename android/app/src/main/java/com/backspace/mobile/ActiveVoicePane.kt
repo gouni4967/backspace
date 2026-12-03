@@ -54,6 +54,7 @@ internal class ActiveVoicePane(
     private val onRequestStartScreenShare: (Boolean, ScreenShareQualityPreset) -> Unit = { _, _ -> },
     private val onStopScreenShare: () -> Unit = {},
     private val onToggleScreenShareAudio: (Boolean) -> Unit = {},
+    private val onToggleCamera: () -> Unit = {},
     private val onSetScreenShareWatch: (Long, String, Boolean) -> Unit = { _, _, _ -> },
 ) : LinearLayout(act) {
 
@@ -200,6 +201,7 @@ internal class ActiveVoicePane(
         addView(participantsHeader, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         addView(tilesContainer, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
+    private val cameraBtn = dockButton { onToggleCamera() }
     private val muteBtn = dockButton { onToggleMute() }
     private val remoteMicMuteBtn = ImageButton(act).apply {
         setImageResource(R.drawable.ic_headphones)
@@ -266,6 +268,7 @@ internal class ActiveVoicePane(
             background = rect(COLOR_CARD, COLOR_STROKE, 18)
             setPadding(dp(8), dp(10), dp(8), dp(10))
             addView(muteBtn, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+            addView(cameraBtn, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
             addView(remoteMicMuteBtn, LayoutParams(dp(50), dp(50)).apply { marginEnd = dp(6) })
             addView(screenShareBtn, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
             addView(chatBtn, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
@@ -493,6 +496,12 @@ internal class ActiveVoicePane(
 
         val connected = state.phase == VoicePhase.CONNECTED || state.phase == VoicePhase.RECONNECTING
         val isRoomConnected = state.phase == VoicePhase.CONNECTED
+        styleDockButton(cameraBtn,
+            text = act.getString(if (state.cameraEnabled) R.string.voice_camera_off else R.string.voice_camera_on),
+            fill = if (state.cameraEnabled) COLOR_ACTIVE else COLOR_SURFACE,
+            fg = COLOR_TEXT, stroke = COLOR_STROKE,
+            enabled = !state.cameraChanging && (isRoomConnected || state.cameraEnabled),
+        )
         styleDockButton(
             muteBtn,
             text = act.getString(if (state.muted) R.string.voice_unmute else R.string.voice_mute),
@@ -1177,7 +1186,9 @@ internal class ActiveVoicePane(
             tileHasAudio = tile.hasAudioTrack
             isVideoLive = tile.videoState == ScreenShareVideoState.LIVE
 
-            val shareTitle = act.getString(R.string.active_voice_user_share_title, tile.ownerName)
+            val shareTitle = act.getString(
+                if (tile.isCamera) R.string.voice_user_camera else R.string.active_voice_user_share_title, tile.ownerName,
+            )
             titleView.text = shareTitle
             root.contentDescription = shareTitle
             watchBtn.contentDescription = act.getString(R.string.active_voice_watch_share_desc, tile.ownerName)

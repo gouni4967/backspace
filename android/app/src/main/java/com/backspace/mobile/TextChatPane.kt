@@ -213,6 +213,11 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         visibility = GONE
         addView(draftAttachmentsRow, ViewGroup.LayoutParams(-2, -2))
     }
+    private var stickerDialog: androidx.appcompat.app.AlertDialog? = null
+    private val stickerButton = act.actionBtn("☺", C_SURF) { openStickerPicker() }.apply {
+        contentDescription = act.getString(R.string.chat_choose_sticker)
+    }
+
     private val attachBtn = act.actionBtn("+", C_SURF) { toggleAttachMenu() }.apply {
         textSize = 20f
         setTextColor(C_LAVENDER)
@@ -238,6 +243,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
     private val composer = LinearLayout(act).apply {
         orientation = HORIZONTAL; gravity = Gravity.BOTTOM
         addView(attachBtn, LayoutParams(-2, -2).apply { marginEnd = act.dp(8) })
+        addView(stickerButton, LayoutParams(-2, -2).apply { marginEnd = act.dp(8) })
         addView(input, LayoutParams(0, -2, 1f))
         addView(sendBtn, LayoutParams(-2, -2).apply { marginStart = act.dp(8) })
     }
@@ -494,6 +500,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         val c = ch
         val canAttach = c?.canAttachFiles() == true
         attachBtn.visibility = if (canAttach) VISIBLE else GONE
+        stickerButton.isEnabled = c?.can(ChannelItem.SEND) == true && !sending
         attachBtn.isEnabled = canAttach && !sending
         attachBtn.alpha = if (attachBtn.isEnabled) 1f else 0.5f
         val hasUploading = ChatAttachmentDraftPolicy.hasUploading(draftAttachments)
@@ -525,6 +532,8 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
     }
 
     private fun dismissParityDialogs() {
+        stickerDialog?.dismiss()
+        stickerDialog = null
         actionDialog?.dismiss(); actionDialog = null
         reactionPickerDialog?.dismiss(); reactionPickerDialog = null
         editDialog?.dismiss(); editDialog = null; editingMessageId = null
@@ -1701,9 +1710,33 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                 .onFailure { if (req == loadReq && ch?.id == c.id && token == auth) { val m = it.message ?: act.getString(R.string.chat_load_messages_failed); setStatus(m); render(error = m, preserveScroll = background) } }
         }
     }
-    private fun send() {
+    private fun openStickerPicker() {
+        val auth = token ?: return
+        val channel = ch ?: return
+        if (sending || !channel.can(ChannelItem.SEND)) return
+        val generation = draftSessionGen
+        act.lifecycleScope.launch {
+            val items = runCatching { BackspaceApi.listStickerTokens(auth) }
+            if (token != auth || draftSessionGen != generation || ch?.id != channel.id) return@launch
+            items.onSuccess { stickers ->
+                stickerDialog?.dismiss()
+                val builder = androidx.appcompat.app.AlertDialog.Builder(act)
+                    .setTitle(R.string.chat_choose_sticker)
+                    .setNegativeButton(android.R.string.cancel, null)
+                if (stickers.isEmpty()) builder.setMessage(R.string.chat_no_stickers)
+                else builder.setItems(stickers.map { it.first }.toTypedArray()) { _, index ->
+                    if (token == auth && draftSessionGen == generation && ch?.id == channel.id) {
+                        send(stickers[index].second)
+                    }
+                }
+                stickerDialog = builder.show()
+            }.onFailure { setStatus(act.getString(R.string.chat_sticker_load_failed)) }
+        }
+    }
+
+    private fun send(sticker: String? = null) {
         val auth = token ?: return; val c = ch ?: return; if (!c.can(ChannelItem.SEND) || sending) return
-        val rawText = input.text.toString()
+        val rawText = sticker ?: input.text.toString()
         if (rawText.length > ChatAttachmentDraftPolicy.MAX_MESSAGE_LENGTH) {
             setStatus(act.getString(R.string.chat_message_too_long, ChatAttachmentDraftPolicy.MAX_MESSAGE_LENGTH))
             return
@@ -1718,7 +1751,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         }
         if (!ChatAttachmentDraftPolicy.canSendMessage(c, rawText, draftAttachments, sending)) return
         val text = rawText.trim()
-        val attachmentIds = ChatAttachmentDraftPolicy.readyAttachmentIds(draftAttachments)
+        val attachmentIds = if (sticker == null) ChatAttachmentDraftPolicy.readyAttachmentIds(draftAttachments) else emptyList()
         val activeReply = replyTarget
         dismissAttachMenu()
         val req = ++sendReq; val gen = draftSessionGen; sending = true; syncChrome(c); setStatus(null)
@@ -1737,8 +1770,10 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                 .onSuccess { s ->
                     if (req == sendReq && gen == draftSessionGen && ch?.id == c.id && token == auth) {
                         sending = false
-                        input.text.clear()
-                        draftAttachments.clear()
+                        if (sticker == null) {
+                            input.text.clear()
+                            draftAttachments.clear()
+                        }
                         if (replyTarget?.id == activeReply?.id) setReplyTarget(null)
                         if (detachedFromPresent) {
                             syncChrome(c)
@@ -1999,7 +2034,25 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
             )
         }
 
+        val sticker = message.content?.takeIf { BackspaceApi.stickerAsset(it) != null }
+        if (sticker != null) {
+            val picture = android.widget.ImageView(act).apply {
+                contentDescription = act.getString(R.string.chat_choose_sticker)
+                scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+            }
+            messageRow.addView(picture, LayoutParams(act.dp(120), act.dp(120)))
+            val generation = renderImageGen
+            val job = act.lifecycleScope.launch {
+                val bitmap = runCatching { BackspaceApi.loadSticker(sticker) }.getOrNull()
+                if (generation == renderImageGen && bitmap != null) picture.setImageBitmap(bitmap)
+            }
+            picture.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(view: View) = Unit
+                override fun onViewDetachedFromWindow(view: View) { job.cancel() }
+            })
+        }
         val text = when {
+            sticker != null -> ""
             !message.content.isNullOrBlank() -> message.content
             message.attachments.isEmpty() -> act.getString(R.string.chat_no_content)
             else -> ""

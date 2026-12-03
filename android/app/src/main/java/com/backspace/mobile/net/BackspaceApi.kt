@@ -221,6 +221,18 @@ object BackspaceApi {
         } }
         com.backspace.mobile.data.SpaceDetail(cats, chs, members)
     }
+    internal suspend fun spaceAdminRequest(
+        token: String,
+        method: String,
+        path: List<String>,
+        payload: JSONObject? = null,
+    ): String = withContext(Dispatchers.IO) {
+        val body = payload?.toString()?.toRequestBody(jsonMediaType)
+        val request = Request.Builder().url(apiUrl(*path.toTypedArray()).build())
+            .header("Authorization", "Bearer $token").method(method, body).build()
+        executeForBody(request)
+    }
+
     data class PickedDocumentInfo(
         val displayName: String,
         val mimeType: String,
@@ -905,6 +917,35 @@ object BackspaceApi {
         } ?: return null
         chatFullImageCache.put(cacheKey, bitmap)
         return bitmap
+    }
+
+    internal suspend fun listStickerTokens(token: String): List<Pair<String, String>> = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(apiUrl("stickers").build())
+            .header("Authorization", "Bearer $token").build()
+        val items = JSONArray(executeForBody(request))
+        (0 until items.length()).mapNotNull { index ->
+            val item = items.optJSONObject(index) ?: return@mapNotNull null
+            val value = item.optString("token")
+            if (stickerAsset(value) == null) null else item.optString("name") to value
+        }
+    }
+
+    internal fun stickerAsset(content: String): okhttp3.HttpUrl? {
+        if (!content.startsWith("sticker:")) return null
+        val url = content.removePrefix("sticker:").toHttpUrlOrNull() ?: return null
+        if (!url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty() ||
+            url.query != null || url.fragment != null ||
+            !Regex("/api/stickers/assets/[a-f0-9]{64}\\.webp").matches(url.encodedPath)
+        ) return null
+        return url
+    }
+
+    internal suspend fun loadSticker(content: String): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+        val url = stickerAsset(content) ?: return@withContext null
+        val raw = com.backspace.mobile.ChatImageAttachments.fetchBoundedImageBytes(
+            httpClient, com.backspace.mobile.ResolvedAttachmentUrl(url, sendAuth = false), null, 4L * 1024 * 1024,
+        ) ?: return@withContext null
+        decodeOrientedBitmap(raw, 384)
     }
 
     private fun decodeBoundedAttachmentBitmap(
