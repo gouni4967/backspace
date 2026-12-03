@@ -1,6 +1,7 @@
 package com.backspace.mobile
 
 import android.app.Dialog
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -15,6 +16,8 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.Window
 import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -42,6 +45,7 @@ import io.livekit.android.renderer.TextureViewRenderer
 internal class ActiveVoicePane(
     private val act: AppCompatActivity,
     private val onToggleMute: () -> Unit,
+    private val onToggleRemoteMicsMute: () -> Unit = {},
     private val onHangUp: () -> Unit,
     private val onOpenChat: () -> Unit,
     private val onVisibilityChanged: () -> Unit,
@@ -197,6 +201,16 @@ internal class ActiveVoicePane(
         addView(tilesContainer, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
     }
     private val muteBtn = dockButton { onToggleMute() }
+    private val remoteMicMuteBtn = ImageButton(act).apply {
+        setImageResource(R.drawable.ic_headphones)
+        imageTintList = ColorStateList.valueOf(COLOR_TEXT)
+        contentDescription = act.getString(R.string.voice_mute_remote_mics_desc)
+        scaleType = ImageView.ScaleType.CENTER
+        minimumWidth = dp(50)
+        minimumHeight = dp(50)
+        setPadding(0, 0, 0, 0)
+        setOnClickListener { if (isEnabled) onToggleRemoteMicsMute() }
+    }
     private val screenShareBtn = dockButton {
         when (currentLocalScreenShare.phase) {
             LocalScreenSharePhase.ACTIVE -> onStopScreenShare()
@@ -252,6 +266,7 @@ internal class ActiveVoicePane(
             background = rect(COLOR_CARD, COLOR_STROKE, 18)
             setPadding(dp(8), dp(10), dp(8), dp(10))
             addView(muteBtn, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
+            addView(remoteMicMuteBtn, LayoutParams(dp(50), dp(50)).apply { marginEnd = dp(6) })
             addView(screenShareBtn, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
             addView(chatBtn, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(6) })
             addView(hangUpBtn, LayoutParams(0, WRAP_CONTENT, 1f))
@@ -486,6 +501,24 @@ internal class ActiveVoicePane(
             stroke = if (state.muted) COLOR_ACCENT else COLOR_STROKE,
             enabled = connected,
         )
+        val remoteMicsMuted = state.remoteMicsMuted
+        remoteMicMuteBtn.setImageResource(
+            if (remoteMicsMuted) R.drawable.ic_headphones_off else R.drawable.ic_headphones,
+        )
+        remoteMicMuteBtn.imageTintList = ColorStateList.valueOf(
+            if (remoteMicsMuted) COLOR_LAVENDER else COLOR_TEXT,
+        )
+        remoteMicMuteBtn.background = rect(
+            fill = if (remoteMicsMuted) COLOR_ACTIVE else COLOR_SURFACE,
+            stroke = if (remoteMicsMuted) COLOR_ACCENT else COLOR_STROKE,
+            radiusDp = 14,
+        )
+        remoteMicMuteBtn.contentDescription = act.getString(
+            if (remoteMicsMuted) R.string.voice_unmute_remote_mics_desc else R.string.voice_mute_remote_mics_desc,
+        )
+        remoteMicMuteBtn.isSelected = remoteMicsMuted
+        remoteMicMuteBtn.isEnabled = connected
+        remoteMicMuteBtn.alpha = if (connected) 1f else 0.45f
         when (state.localScreenShare.phase) {
             LocalScreenSharePhase.ACTIVE -> {
                 styleDockButton(

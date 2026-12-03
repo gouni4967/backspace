@@ -410,6 +410,8 @@
     <string name="voice_mic_on_prejoin">입장 시 마이크 켜짐</string>
     <string name="voice_mute">음소거</string>
     <string name="voice_unmute">음소거 해제</string>
+    <string name="voice_mute_remote_mics_desc">상대방 마이크 모두 음소거</string>
+    <string name="voice_unmute_remote_mics_desc">상대방 마이크 음소거 해제</string>
     <string name="voice_leave">나가기</string>
     <string name="voice_join">참여하기</string>
     <string name="voice_cannot_join">참여 불가</string>

@@ -105,6 +105,7 @@ class VoiceSessionService : Service() {
     private var wsReadyForSession: Boolean = false
     private var wsReconnectAttempt: Int = 0
     private var muted: Boolean = false
+    private var remoteMicsMuted: Boolean = false
     private var channelAllowsStream: Boolean = true
     private var mediaProjectionForegroundActive: Boolean = false
 
@@ -251,6 +252,14 @@ class VoiceSessionService : Service() {
                 }
             }
 
+            ACTION_TOGGLE_REMOTE_MICS_MUTE -> {
+                if (room == null && activeSessionId == 0L) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                toggleRemoteMicsMutedInternal()
+            }
+
             ACTION_START_SCREEN_SHARE -> {
                 val resultCode = intent.getIntExtra(EXTRA_MEDIA_PROJECTION_RESULT_CODE, Activity.RESULT_CANCELED)
                 val requestedSessionId = intent.getLongExtra(EXTRA_SESSION_ID, 0L)
@@ -325,6 +334,7 @@ class VoiceSessionService : Service() {
         wsReadyForSession = false
         wsReconnectAttempt = 0
         muted = startMuted
+        remoteMicsMuted = false
         channelAllowsStream = canStream
 
         VoiceStateStore.update {
@@ -334,6 +344,7 @@ class VoiceSessionService : Service() {
                 channelId = channelId,
                 channelName = channelName,
                 muted = startMuted,
+                remoteMicsMuted = false,
                 wsReady = false,
                 localScreenShare = LocalScreenShareState(canShare = canStream),
                 message = loc().getString(R.string.active_voice_connecting_msg),
@@ -397,6 +408,7 @@ class VoiceSessionService : Service() {
                 it.copy(
                     phase = VoicePhase.CONNECTED,
                     muted = startMuted,
+                    remoteMicsMuted = remoteMicsMuted,
                     message = if (wsReadyForSession) null else wsReconnectingMessage(),
                     activeOutputDeviceName = formatAudioDeviceName(handler.selectedAudioDevice),
                 )
@@ -698,6 +710,9 @@ class VoiceSessionService : Service() {
                     (event.publication as? RemoteTrackPublication)?.let { runCatching { it.setSubscribed(false) } }
                     return
                 }
+                if (remoteMicsMuted && event.publication.source == Track.Source.MICROPHONE) {
+                    (event.track as? RemoteAudioTrack)?.let { runCatching { it.setVolume(0.0) } }
+                }
                 failedTrackReasons.remove(event.publication.sid)
                 appliedGainsByTrackSid.remove(event.publication.sid)
                 refreshRoomState(lkRoom)
@@ -791,9 +806,18 @@ class VoiceSessionService : Service() {
                 refreshRoomState(lkRoom)
             }
 
+            is RoomEvent.TrackUnmuted -> {
+                if (event.publication.kind == Track.Kind.AUDIO) {
+                    appliedGainsByTrackSid.remove(event.publication.sid)
+                    if (remoteMicsMuted && event.publication.source == Track.Source.MICROPHONE) {
+                        (event.publication.track as? RemoteAudioTrack)?.let { runCatching { it.setVolume(0.0) } }
+                    }
+                }
+                refreshRoomState(lkRoom)
+            }
+
             is RoomEvent.ActiveSpeakersChanged,
             is RoomEvent.TrackMuted,
-            is RoomEvent.TrackUnmuted,
             is RoomEvent.TrackStreamStateChanged,
             is RoomEvent.TrackSubscriptionPermissionChanged,
             is RoomEvent.ParticipantNameChanged -> {
@@ -1061,6 +1085,7 @@ class VoiceSessionService : Service() {
         VoiceStateStore.update {
             it.copy(
                 sessionId = activeSessionId,
+                remoteMicsMuted = remoteMicsMuted,
                 participants = names,
                 participantTiles = tiles,
                 screenShareTiles = shareTiles,
@@ -1072,15 +1097,23 @@ class VoiceSessionService : Service() {
     private fun applyStoredAudioVolumes() {
         val masterGain = settingsStore.load().outputVolumePercent / 100.0
         remoteAudioTracksByKey.forEach { (keyPair, tracksBySid) ->
-            val gain = effectiveOutputGain(volumeStore.get(keyPair.first, keyPair.second), masterGain)
+            val (volumeKey, trackType) = keyPair
+            val gain = effectiveOutputGain(volumeStore.get(volumeKey, trackType), trackType, masterGain)
             tracksBySid.forEach { (sid, track) ->
                 applyTrackGain(sid, track, gain)
             }
         }
     }
 
-    private fun effectiveOutputGain(mix: RemoteAudioMix, masterGain: Double): Double =
-        (mix.effectiveGain() * masterGain).coerceIn(0.0, 4.0)
+    private fun effectiveOutputGain(
+        mix: RemoteAudioMix,
+        trackType: RemoteAudioTrackType,
+        masterGain: Double,
+    ): Double = mix.effectiveOutputGain(
+        trackType = trackType,
+        masterGain = masterGain,
+        remoteMicsMuted = remoteMicsMuted,
+    )
 
     private fun applyTrackGain(trackSid: String, track: RemoteAudioTrack, gain: Double) {
         if (appliedGainsByTrackSid[trackSid] == gain) return
@@ -1096,7 +1129,7 @@ class VoiceSessionService : Service() {
         muted: Boolean,
     ) {
         val saved = volumeStore.set(volumeKey, trackType, RemoteAudioMix(volumePercent, muted))
-        val gain = effectiveOutputGain(saved, settingsStore.load().outputVolumePercent / 100.0)
+        val gain = effectiveOutputGain(saved, trackType, settingsStore.load().outputVolumePercent / 100.0)
         remoteAudioTracksByKey[volumeKey to trackType]?.forEach { (sid, track) ->
             applyTrackGain(sid, track, gain)
         }
@@ -1318,6 +1351,19 @@ class VoiceSessionService : Service() {
             )
             updateNotification(activeChannelName.orEmpty(), currentNotificationStatusText())
         }
+    }
+
+    private fun toggleRemoteMicsMutedInternal() {
+        if (room == null || activeSessionId == 0L) return
+        val nextMuted = !remoteMicsMuted
+        remoteMicsMuted = nextMuted
+        applyStoredAudioVolumes()
+        VoiceStateStore.update { it.copy(remoteMicsMuted = nextMuted) }
+        AppSoundPlayer.play(
+            applicationContext,
+            if (nextMuted) AppSoundPlayer.SoundEffect.MUTE else AppSoundPlayer.SoundEffect.UNMUTE,
+            forceVoiceUsage = true,
+        )
     }
 
     private fun isOwnScreenShareAudioCompanion(
@@ -2056,6 +2102,7 @@ class VoiceSessionService : Service() {
         wsReadyForSession = false
         wsReconnectAttempt = 0
         muted = false
+        remoteMicsMuted = false
         channelAllowsStream = true
         mediaProjectionForegroundActive = false
     }
@@ -2198,6 +2245,7 @@ class VoiceSessionService : Service() {
         const val ACTION_JOIN = "com.backspace.mobile.action.JOIN"
         const val ACTION_LEAVE = "com.backspace.mobile.action.LEAVE"
         const val ACTION_TOGGLE_MUTE = "com.backspace.mobile.action.TOGGLE_MUTE"
+        const val ACTION_TOGGLE_REMOTE_MICS_MUTE = "com.backspace.mobile.action.TOGGLE_REMOTE_MICS_MUTE"
         const val ACTION_START_SCREEN_SHARE = "com.backspace.mobile.action.START_SCREEN_SHARE"
         const val ACTION_STOP_SCREEN_SHARE = "com.backspace.mobile.action.STOP_SCREEN_SHARE"
         const val ACTION_SET_SCREEN_SHARE_AUDIO = "com.backspace.mobile.action.SET_SCREEN_SHARE_AUDIO"
@@ -2234,6 +2282,23 @@ class VoiceSessionService : Service() {
 
         fun toggleMute(context: Context) {
             context.startService(Intent(context, VoiceSessionService::class.java).setAction(ACTION_TOGGLE_MUTE))
+        }
+
+        fun toggleRemoteMicsMuted(context: Context) {
+            val service = activeInstance
+            if (service != null) {
+                if (Looper.myLooper() == Looper.getMainLooper()) {
+                    service.toggleRemoteMicsMutedInternal()
+                } else {
+                    service.serviceScope.launch {
+                        service.toggleRemoteMicsMutedInternal()
+                    }
+                }
+            } else {
+                context.startService(
+                    Intent(context, VoiceSessionService::class.java).setAction(ACTION_TOGGLE_REMOTE_MICS_MUTE),
+                )
+            }
         }
 
         fun startScreenShare(

@@ -183,6 +183,143 @@ class ScreenShareAndAudioTest {
     }
 
     @Test
+    fun remoteAudioMix_effectiveOutputGain_mutesOnlyRemoteMicrophonesAndPreservesSavedMixes() {
+        val aliceMic = RemoteAudioMix(volumePercent = 140, muted = false)
+        val bobMicMuted = RemoteAudioMix(volumePercent = 85, muted = true)
+        val lateMic = RemoteAudioMix(volumePercent = 100, muted = false)
+        val aliceShareAudio = RemoteAudioMix(volumePercent = 75, muted = false)
+        val mutedShareAudio = RemoteAudioMix(volumePercent = 120, muted = true)
+
+        // When global remote-mic mute is OFF, saved per-participant volumes and mutes apply normally
+        assertEquals(
+            1.4,
+            aliceMic.effectiveOutputGain(RemoteAudioTrackType.MICROPHONE, masterGain = 1.0, remoteMicsMuted = false),
+            1e-6,
+        )
+        assertEquals(
+            0.0,
+            bobMicMuted.effectiveOutputGain(RemoteAudioTrackType.MICROPHONE, masterGain = 1.5, remoteMicsMuted = false),
+            1e-6,
+        )
+        assertEquals(
+            0.75,
+            aliceShareAudio.effectiveOutputGain(RemoteAudioTrackType.SCREEN_SHARE_AUDIO, masterGain = 1.0, remoteMicsMuted = false),
+            1e-6,
+        )
+        assertEquals(
+            4.0,
+            RemoteAudioMix(200, muted = false).effectiveOutputGain(RemoteAudioTrackType.MICROPHONE, masterGain = 2.5, remoteMicsMuted = false),
+            1e-6,
+        )
+
+        // When global remote-mic mute is ON, all remote MICROPHONE tracks (including late/reconnecting) are silenced
+        // while SCREEN_SHARE_AUDIO and saved per-participant mixes remain intact
+        assertEquals(
+            0.0,
+            aliceMic.effectiveOutputGain(RemoteAudioTrackType.MICROPHONE, masterGain = 1.5, remoteMicsMuted = true),
+            1e-6,
+        )
+        assertEquals(
+            0.0,
+            bobMicMuted.effectiveOutputGain(RemoteAudioTrackType.MICROPHONE, masterGain = 1.5, remoteMicsMuted = true),
+            1e-6,
+        )
+        assertEquals(
+            0.0,
+            lateMic.effectiveOutputGain(RemoteAudioTrackType.MICROPHONE, masterGain = 2.0, remoteMicsMuted = true),
+            1e-6,
+        )
+        assertEquals(
+            1.125,
+            aliceShareAudio.effectiveOutputGain(RemoteAudioTrackType.SCREEN_SHARE_AUDIO, masterGain = 1.5, remoteMicsMuted = true),
+            1e-6,
+        )
+        assertEquals(
+            0.0,
+            mutedShareAudio.effectiveOutputGain(RemoteAudioTrackType.SCREEN_SHARE_AUDIO, masterGain = 1.5, remoteMicsMuted = true),
+            1e-6,
+        )
+
+        // Saved mixes are untouched and restore exact gains when global remote-mic mute is turned OFF
+        assertEquals(140, aliceMic.volumePercent)
+        assertFalse(aliceMic.muted)
+        assertEquals(85, bobMicMuted.volumePercent)
+        assertTrue(bobMicMuted.muted)
+        assertEquals(
+            2.1,
+            aliceMic.effectiveOutputGain(RemoteAudioTrackType.MICROPHONE, masterGain = 1.5, remoteMicsMuted = false),
+            1e-6,
+        )
+        assertEquals(
+            0.0,
+            bobMicMuted.effectiveOutputGain(RemoteAudioTrackType.MICROPHONE, masterGain = 1.5, remoteMicsMuted = false),
+            1e-6,
+        )
+    }
+
+    @Test
+    fun voiceStateStore_remoteMicsMuted_preservesOtherStateAndResetsOnLeave() {
+        VoiceStateStore.reset()
+        try {
+            assertFalse(VoiceStateStore.state.value.remoteMicsMuted)
+            val remoteParticipant = VoiceParticipant(
+                identity = "u2:alice",
+                userId = "u2",
+                volumeKey = "uid:u2",
+                name = "Alice",
+                isLocal = false,
+                isMuted = false,
+                isSpeaking = true,
+                hasMicTrack = true,
+                micVolumePercent = 135,
+                micMutedLocally = true,
+            )
+            val shareTile = VoiceScreenShareTile(
+                key = "video:v1",
+                participantIdentity = "u2:alice",
+                userId = "u2",
+                volumeKey = "uid:u2",
+                ownerName = "Alice",
+                videoTrackSid = "v1",
+                audioTrackSid = "a1",
+                isWatching = true,
+                videoState = ScreenShareVideoState.LIVE,
+                hasAudioTrack = true,
+                audioSubscribed = true,
+                audioVolumePercent = 80,
+                audioMutedLocally = false,
+            )
+            VoiceStateStore.update {
+                VoiceUiState(
+                    sessionId = 7L,
+                    phase = VoicePhase.CONNECTED,
+                    channelId = "vc1",
+                    channelName = "General",
+                    muted = false,
+                    remoteMicsMuted = true,
+                    participantTiles = listOf(remoteParticipant),
+                    screenShareTiles = listOf(shareTile),
+                )
+            }
+            val active = VoiceStateStore.state.value
+            assertTrue(active.remoteMicsMuted)
+            assertFalse(active.muted)
+            assertEquals(135, active.participantTiles.single().micVolumePercent)
+            assertTrue(active.participantTiles.single().micMutedLocally)
+            assertEquals(80, active.screenShareTiles.single().audioVolumePercent)
+            assertFalse(active.screenShareTiles.single().audioMutedLocally)
+
+            VoiceStateStore.reset()
+            val resetState = VoiceStateStore.state.value
+            assertFalse(resetState.remoteMicsMuted)
+            assertFalse(resetState.muted)
+            assertEquals(VoicePhase.IDLE, resetState.phase)
+        } finally {
+            VoiceStateStore.reset()
+        }
+    }
+
+    @Test
     fun computeCaptureDimensions_scalesPortraitAndLandscapeToEvenDimensions() {
         // Default Low bandwidth preset (640px long edge)
         val (lowPw, lowPh) = ScreenSharePolicy.computeCaptureDimensions(1080, 2400)

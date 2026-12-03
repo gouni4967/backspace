@@ -69,6 +69,16 @@ data class RemoteAudioMix(
         return if (muted || clamped <= 0) 0.0 else clamped / 100.0
     }
 
+    fun effectiveOutputGain(
+        trackType: RemoteAudioTrackType,
+        masterGain: Double,
+        remoteMicsMuted: Boolean = false,
+    ): Double {
+        if (remoteMicsMuted && trackType == RemoteAudioTrackType.MICROPHONE) return 0.0
+        val safeMaster = masterGain.coerceAtLeast(0.0)
+        return (effectiveGain() * safeMaster).coerceIn(0.0, MAX_OUTPUT_GAIN)
+    }
+
     fun toggleMute(): RemoteAudioMix {
         val clamped = volumePercent.coerceIn(MIN_VOLUME_PERCENT, MAX_VOLUME_PERCENT)
         return if (muted || clamped <= 0) {
@@ -85,6 +95,7 @@ data class RemoteAudioMix(
         const val MIN_VOLUME_PERCENT = 0
         const val DEFAULT_VOLUME_PERCENT = 100
         const val MAX_VOLUME_PERCENT = 200
+        const val MAX_OUTPUT_GAIN = 4.0
     }
 }
 
@@ -127,6 +138,7 @@ data class VoiceUiState(
     val channelId: String? = null,
     val channelName: String? = null,
     val muted: Boolean = false,
+    val remoteMicsMuted: Boolean = false,
     val wsReady: Boolean = false,
     val participants: List<String> = emptyList(),
     val participantTiles: List<VoiceParticipant> = emptyList(),

@@ -2,6 +2,7 @@ package com.backspace.mobile
 
 import android.app.Dialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -13,12 +14,15 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.Window
+import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
 internal class VoiceRoomSheet(
     private val context: Context, title: String, private val onJoin: () -> Unit,
     private val onLeave: () -> Unit, private val onMute: () -> Unit, private val onChat: () -> Unit,
+    private val onToggleRemoteMicsMute: () -> Unit = {},
     private val onDismiss: () -> Unit = {},
 ) {
     private val dialog = Dialog(context)
@@ -33,6 +37,17 @@ internal class VoiceRoomSheet(
         visibility = View.GONE
     }
     private val muteBtn = controlBtn { if (!isConnecting) onMute() }
+    private val remoteMicMuteBtn = ImageButton(context).apply {
+        setImageResource(R.drawable.ic_headphones)
+        imageTintList = ColorStateList.valueOf(Color.parseColor("#D6E0EA"))
+        contentDescription = context.getString(R.string.voice_mute_remote_mics_desc)
+        scaleType = ImageView.ScaleType.CENTER
+        minimumWidth = dp(50)
+        minimumHeight = dp(50)
+        setPadding(0, 0, 0, 0)
+        visibility = View.GONE
+        setOnClickListener { if (!isConnecting && isJoined) onToggleRemoteMicsMute() }
+    }
     private val joinBtn = controlBtn { if (!isConnecting) if (isJoined) onLeave() else if (isJoinable) onJoin() }
     private val chatBtn = controlBtn { if (!isConnecting) onChat() }
 
@@ -58,8 +73,12 @@ internal class VoiceRoomSheet(
             })
             addView(errorBanner)
             addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
                 layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(16) }
-                addView(muteBtn, btnLp(0, dp(6))); addView(joinBtn, btnLp(dp(3), dp(3))); addView(chatBtn, btnLp(dp(6), 0))
+                addView(muteBtn, btnLp(0, dp(6)))
+                addView(remoteMicMuteBtn, LinearLayout.LayoutParams(dp(50), dp(50)).apply { rightMargin = dp(6) })
+                addView(joinBtn, btnLp(dp(3), dp(3)))
+                addView(chatBtn, btnLp(dp(6), 0))
             })
         }
         dialog.setContentView(root)
@@ -78,6 +97,7 @@ internal class VoiceRoomSheet(
         joined: Boolean, connecting: Boolean, muted: Boolean,
         participants: List<String>, canJoin: Boolean, error: String? = null,
         presenceSynced: Boolean = false,
+        remoteMicsMuted: Boolean = false,
     ) {
         isJoined = joined; isConnecting = connecting; isJoinable = canJoin
         val members = participants.filter { it.isNotBlank() }
@@ -104,6 +124,24 @@ internal class VoiceRoomSheet(
         errorBanner.visibility = if (error.isNullOrBlank()) View.GONE else View.VISIBLE
         errorBanner.text = error.orEmpty()
         styleBtn(muteBtn, context.getString(if (muted) R.string.voice_unmute else R.string.voice_mute), if (muted) "#28333D" else "#1B2229", if (muted) "#F8FAFC" else "#D6E0EA", if (muted) "#C4B5FD" else "#313D4A", !connecting)
+        remoteMicMuteBtn.visibility = if (joined) View.VISIBLE else View.GONE
+        remoteMicMuteBtn.setImageResource(
+            if (remoteMicsMuted) R.drawable.ic_headphones_off else R.drawable.ic_headphones,
+        )
+        remoteMicMuteBtn.imageTintList = ColorStateList.valueOf(
+            Color.parseColor(if (remoteMicsMuted) "#F8FAFC" else "#D6E0EA"),
+        )
+        remoteMicMuteBtn.background = rect(
+            if (remoteMicsMuted) "#28333D" else "#1B2229",
+            if (remoteMicsMuted) "#C4B5FD" else "#313D4A",
+            14,
+        )
+        remoteMicMuteBtn.contentDescription = context.getString(
+            if (remoteMicsMuted) R.string.voice_unmute_remote_mics_desc else R.string.voice_mute_remote_mics_desc,
+        )
+        remoteMicMuteBtn.isSelected = remoteMicsMuted
+        remoteMicMuteBtn.isEnabled = joined && !connecting
+        remoteMicMuteBtn.alpha = if (joined && !connecting) 1f else 0.45f
         when {
             connecting -> styleBtn(joinBtn, context.getString(R.string.voice_badge_connecting), "#3B3165", "#E9E1FF", "#5F4FD0", false)
             joined -> styleBtn(joinBtn, context.getString(R.string.voice_leave), "#C93B4B", "#FFFFFF", null, true)

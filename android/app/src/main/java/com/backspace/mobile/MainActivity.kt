@@ -95,6 +95,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var voiceTitleText: TextView
     private lateinit var voiceDetailText: TextView
     private lateinit var muteButton: Button
+    private lateinit var remoteMicMuteButton: android.widget.ImageButton
     private lateinit var leaveButton: Button
 
     private val notificationPermissionLauncher = registerForActivityResult(
@@ -960,14 +961,27 @@ class MainActivity : AppCompatActivity() {
         }
         val voiceButtons = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
         muteButton = styledButton(getString(R.string.voice_mute), COLOR_SURFACE) {
             VoiceSessionService.toggleMute(this)
+        }
+        remoteMicMuteButton = android.widget.ImageButton(this).apply {
+            setImageResource(R.drawable.ic_headphones)
+            imageTintList = android.content.res.ColorStateList.valueOf(COLOR_TEXT)
+            contentDescription = getString(R.string.voice_mute_remote_mics_desc)
+            background = roundedBg(COLOR_SURFACE, 10)
+            scaleType = android.widget.ImageView.ScaleType.CENTER
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            setPadding(0, 0, 0, 0)
+            setOnClickListener { VoiceSessionService.toggleRemoteMicsMuted(this@MainActivity) }
         }
         leaveButton = styledButton(getString(R.string.voice_leave), COLOR_DANGER) {
             leaveActiveVoice()
         }
         voiceButtons.addView(muteButton, LinearLayout.LayoutParams(0, WRAP, 1f).apply { marginEnd = dp(8) })
+        voiceButtons.addView(remoteMicMuteButton, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(8) })
         voiceButtons.addView(leaveButton, LinearLayout.LayoutParams(0, WRAP, 1f))
         voiceCard.addView(voiceTitleText)
         voiceCard.addView(voiceDetailText)
@@ -1092,6 +1106,7 @@ class MainActivity : AppCompatActivity() {
         activeVoicePane = ActiveVoicePane(
             act = this,
             onToggleMute = { VoiceSessionService.toggleMute(this) },
+            onToggleRemoteMicsMute = { VoiceSessionService.toggleRemoteMicsMuted(this) },
             onHangUp = { leaveActiveVoice() },
             onOpenChat = { openActiveVoiceChat() },
             onVisibilityChanged = {
@@ -1492,6 +1507,13 @@ class MainActivity : AppCompatActivity() {
                     chatPane?.open(it, selectedSpaceId, channel)
                 }
             },
+            onToggleRemoteMicsMute = {
+                if (voiceState.channelId == channel.id &&
+                    (voiceState.phase == VoicePhase.CONNECTED || voiceState.phase == VoicePhase.RECONNECTING)
+                ) {
+                    VoiceSessionService.toggleRemoteMicsMuted(this)
+                }
+            },
             onDismiss = { if (sheetChannel?.id == channel.id) { sheetChannel = null; roomSheet = null } },
         ).also { it.show() }
         updateRoomSheet()
@@ -1512,6 +1534,7 @@ class MainActivity : AppCompatActivity() {
             canJoin = channel.can(ChannelItem.CONNECT),
             error = state.message.takeIf { sameRoom && state.phase == VoicePhase.ERROR },
             presenceSynced = voicePresence.synced,
+            remoteMicsMuted = sameRoom && state.remoteMicsMuted,
         )
     }
 
@@ -1634,6 +1657,25 @@ class MainActivity : AppCompatActivity() {
         leaveButton.text = getString(if (voiceState.phase == VoicePhase.ERROR) R.string.common_close else R.string.voice_leave)
         val connected = voiceState.phase == VoicePhase.CONNECTED || voiceState.phase == VoicePhase.RECONNECTING
         muteButton.isEnabled = connected
+        val remoteMicsMuted = voiceState.remoteMicsMuted
+        remoteMicMuteButton.setImageResource(
+            if (remoteMicsMuted) R.drawable.ic_headphones_off else R.drawable.ic_headphones,
+        )
+        remoteMicMuteButton.imageTintList = android.content.res.ColorStateList.valueOf(
+            if (remoteMicsMuted) COLOR_LAVENDER else COLOR_TEXT,
+        )
+        remoteMicMuteButton.background = roundedBg(
+            if (remoteMicsMuted) COLOR_ACTIVE else COLOR_SURFACE,
+            10,
+        ).apply {
+            if (remoteMicsMuted) setStroke(dp(1).coerceAtLeast(1), COLOR_ACCENT)
+        }
+        remoteMicMuteButton.contentDescription = getString(
+            if (remoteMicsMuted) R.string.voice_unmute_remote_mics_desc else R.string.voice_mute_remote_mics_desc,
+        )
+        remoteMicMuteButton.isSelected = remoteMicsMuted
+        remoteMicMuteButton.isEnabled = connected
+        remoteMicMuteButton.alpha = if (connected) 1f else 0.45f
     }
 
     private fun openActiveVoice() {
@@ -1882,6 +1924,7 @@ class MainActivity : AppCompatActivity() {
         val COLOR_CARD = Color.parseColor("#1A1A23")
         val COLOR_SURFACE = Color.parseColor("#252530")
         val COLOR_ACCENT = Color.parseColor("#7C6CF6")
+        val COLOR_LAVENDER = Color.parseColor("#C4B5FD")
         val COLOR_ACTIVE = Color.parseColor("#302951")
         val COLOR_DANGER = Color.parseColor("#C93B4B")
         val COLOR_TEXT = Color.parseColor("#EFEFEF")
