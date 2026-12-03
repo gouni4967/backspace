@@ -103,7 +103,7 @@ internal class SpaceManagementDialog(
                     mutate("POST", space + "roles", JSONObject().put("name", name)) { load(::roles) }
                 }
             })
-            detail.rows("roles").filterNot { it.optBoolean("isDefault") }.sortedByDescending { it.optInt("position") }.forEach { role ->
+            detail.rows("roles").filterNot { it.optBoolean("isEveryone") }.sortedByDescending { it.optInt("position") }.forEach { role ->
                 add(role.optString("name") to {
                     val rolePath = space + listOf("roles", role.getString("id"))
                     editOptions(role, rolePath, { load(::roles) }, extra = listOf(
@@ -147,16 +147,18 @@ internal class SpaceManagementDialog(
             .setPositiveButton(android.R.string.ok) { _, _ ->
                 if (permissions != current && isCurrent()) {
                     val payload = JSONObject().put("permissions", permissions.toString())
-                    role.optString("permissionsVersion").takeIf { it.isNotBlank() }?.let {
-                        payload.put("permissionsVersion", it)
-                    }
+                    // Same optimistic concurrency version as the web client (FNV-1a 64-bit).
+                    val version = ("role:" + current.toString()).fold(0xcbf29ce484222325UL) { hash, char ->
+                        (hash xor char.code.toULong()) * 0x100000001b3UL
+                    }.toString(16).padStart(16, '0')
+                    payload.put("permissionsVersion", version)
                     mutate("PATCH", path, payload) { load(::roles) }
                 }
             }.show()
     }
 
     private fun members(detail: JSONObject) {
-        val manageableRoles = detail.rows("roles").filterNot { it.optBoolean("isDefault") }
+        val manageableRoles = detail.rows("roles").filterNot { it.optBoolean("isEveryone") }
         choose(activity.getString(R.string.space_manage_members), detail.rows("members").mapNotNull { member ->
             val userId = member.optString("userId")
             val user = member.optJSONObject("user")
