@@ -28,7 +28,9 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            val optimize = providers.gradleProperty("auditR8").orNull == "true"
+            isMinifyEnabled = optimize
+            if (optimize) proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
         }
     }
 
