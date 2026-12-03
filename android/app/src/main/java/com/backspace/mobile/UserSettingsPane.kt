@@ -289,7 +289,21 @@ internal class UserSettingsPane(
         act.lifecycleScope.launch {
             val res = runCatching { BackspaceApi.getMe(current.token) }
             if (req != loadReq || session?.token != current.token) return@launch
-            res.onSuccess { bannerBox.visibility = GONE; bindProfile(it) }.onFailure { err ->
+            res.onSuccess { loaded ->
+                bannerBox.visibility = GONE
+                bindProfile(loaded)
+                val next = current.copy(
+                    username = loaded.username.ifBlank { current.username },
+                    displayName = loaded.displayName.ifBlank { loaded.username }.ifBlank { current.displayName },
+                    userId = loaded.id.ifBlank { current.userId },
+                    avatar = loaded.avatar,
+                    avatarColor = loaded.avatarColor,
+                )
+                if (next != current) {
+                    session = next
+                    onSessionUpdated(next)
+                }
+            }.onFailure { err ->
                 bannerText.text = err.message ?: act.getString(R.string.settings_load_profile_failed); retryBtn.visibility = VISIBLE; bannerBox.visibility = VISIBLE
             }
             syncEnabled()
@@ -510,7 +524,7 @@ internal class UserSettingsPane(
             previewBannerImage.visibility = GONE
         }
 
-        previewAvatarCircle.background = AvatarPalette.avatarDrawable(entry, 0f, dp(3), C_SURF, oval = true)
+        previewAvatarCircle.background = AvatarPalette.avatarDrawable(entry, 0f, oval = true)
         previewAvatarInitial.text = effectiveName.trim().take(2).uppercase().ifEmpty { "?" }
         val avatarBmp = when {
             stagedAvatarBitmap != null -> stagedAvatarBitmap
@@ -575,8 +589,17 @@ internal class UserSettingsPane(
             saving = false
             res.onSuccess { updated ->
                 if (base.avatar != updated.avatar) BackspaceApi.evictProfileImageCache(base.avatar)
+                if (avatarUri != null) BackspaceApi.evictProfileImageCache(updated.avatar)
                 if (base.banner != updated.banner) BackspaceApi.evictProfileImageCache(base.banner)
-                bindProfile(updated); val next = current.copy(displayName = updated.displayName.ifBlank { updated.username })
+                if (bannerUri != null) BackspaceApi.evictProfileImageCache(updated.banner)
+                bindProfile(updated)
+                val next = current.copy(
+                    username = updated.username.ifBlank { current.username },
+                    displayName = updated.displayName.ifBlank { updated.username }.ifBlank { current.displayName },
+                    userId = updated.id.ifBlank { current.userId },
+                    avatar = updated.avatar,
+                    avatarColor = updated.avatarColor,
+                )
                 session = next; onSessionUpdated(next); Toast.makeText(act, act.getString(R.string.account_updated), Toast.LENGTH_SHORT).show()
             }.onFailure { err -> profileMsg.text = err.message ?: act.getString(R.string.account_update_failed); profileMsg.visibility = VISIBLE }
             syncEnabled()
@@ -754,12 +777,29 @@ internal class UserSettingsPane(
     }
     private fun buildAccountView() = LinearLayout(act).apply {
         orientation = VERTICAL; addView(homeNotice, lpTop(0, 10)); addView(txt(act.getString(R.string.account_section_customize), 12f, C_MUTED, true), lpTop(2, 6))
+        val previewAvatarFrame = FrameLayout(act).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(C_SURF)
+            }
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            elevation = dp(2).toFloat()
+            addView(previewAvatarCircle, FrameLayout.LayoutParams(-1, -1))
+        }
+        val previewHeader = FrameLayout(act).apply {
+            clipChildren = false
+            clipToPadding = false
+            addView(previewBannerBox, FrameLayout.LayoutParams(-1, dp(88), Gravity.TOP))
+            addView(previewAvatarFrame, FrameLayout.LayoutParams(dp(66), dp(66), Gravity.TOP or Gravity.START).apply {
+                marginStart = dp(14)
+                topMargin = dp(55)
+            })
+        }
         val previewCard = LinearLayout(act).apply {
-            orientation = VERTICAL; background = box(C_SURF, 16, C_BORDER); clipToOutline = true
-            addView(previewBannerBox, LayoutParams(-1, dp(88)))
+            orientation = VERTICAL; background = box(C_SURF, 16, C_BORDER); clipToOutline = true; clipChildren = false
+            addView(previewHeader, LayoutParams(-1, -2))
             addView(LinearLayout(act).apply {
-                orientation = VERTICAL; setPadding(dp(14), 0, dp(14), dp(14))
-                addView(previewAvatarCircle, LayoutParams(dp(60), dp(60)).apply { topMargin = -dp(30); bottomMargin = dp(8) })
+                orientation = VERTICAL; setPadding(dp(14), dp(8), dp(14), dp(14))
                 addView(previewName); addView(previewHandle, lpTop(2)); addView(previewBio, lpTop(6))
             }, LayoutParams(-1, -2))
         }

@@ -79,6 +79,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var loginButton: Button
     private lateinit var loginStatusText: TextView
 
+    private lateinit var profileAvatarBox: android.widget.FrameLayout
+    private lateinit var profileAvatarInitial: TextView
+    private lateinit var profileAvatarImage: android.widget.ImageView
+    private var selfProfileReqId = 0
+    private var selfProfileJob: kotlinx.coroutines.Job? = null
+    private var profileAvatarReqId = 0
+    private var profileAvatarJob: kotlinx.coroutines.Job? = null
     private lateinit var userTitleText: TextView
     private lateinit var statusBannerText: TextView
     private lateinit var spacesRow: LinearLayout
@@ -193,7 +200,7 @@ class MainActivity : AppCompatActivity() {
         if (session != null) {
             maybeRequestNotificationPermission(autoOnly = true)
             session?.token?.let { PushManager.syncRegistration(applicationContext, it) }
-            ensureSelfUserId()
+            refreshSelfProfile()
             loadSpaces()
             showFriendHome()
             consumePendingNotificationTarget()
@@ -427,18 +434,105 @@ class MainActivity : AppCompatActivity() {
             val updated = current.copy(userId = clean)
             session = updated
             sessionStore.save(updated)
+            renderOwnProfileAvatar(updated)
         }
         chatPane?.onSelfUserResolved()
         if (::dmChat.isInitialized) dmChat.onSelfUserResolved()
     }
 
-    private fun ensureSelfUserId() {
+    private fun refreshSelfProfile() {
         val current = session ?: return
-        if (current.userId.isNotBlank()) return
-        lifecycleScope.launch {
+        selfProfileJob?.cancel()
+        val reqId = ++selfProfileReqId
+        selfProfileJob = lifecycleScope.launch {
             val me = runCatching { BackspaceApi.getMe(current.token) }.getOrNull() ?: return@launch
-            if (session?.token != current.token) return@launch
-            if (me.id.isNotBlank()) onSelfUserIdResolved(me.id)
+            val latest = session ?: return@launch
+            if (reqId != selfProfileReqId || latest.token != current.token) return@launch
+            val resolvedId = me.id.ifBlank { latest.userId }
+            val resolvedUsername = me.username.ifBlank { latest.username }
+            val resolvedName = me.displayName.ifBlank { resolvedUsername }.ifBlank { latest.displayName }
+            val updated = latest.copy(
+                username = resolvedUsername,
+                displayName = resolvedName,
+                userId = resolvedId,
+                avatar = me.avatar,
+                avatarColor = me.avatarColor,
+            )
+            val userIdChanged = latest.userId != updated.userId
+            if (updated != latest) {
+                session = updated
+                sessionStore.save(updated)
+                userTitleText.text = updated.displayName
+                renderOwnProfileAvatar(updated)
+            } else if (
+                !updated.avatar.isNullOrBlank() &&
+                profileAvatarImage.visibility != View.VISIBLE &&
+                profileAvatarJob?.isActive != true
+            ) {
+                renderOwnProfileAvatar(updated)
+            }
+            if (userIdChanged && updated.userId.isNotBlank()) {
+                chatPane?.onSelfUserResolved()
+                if (::dmChat.isInitialized) dmChat.onSelfUserResolved()
+            }
+        }
+    }
+
+    private fun renderOwnProfileAvatar(current: AuthSession?) {
+        if (!::profileAvatarBox.isInitialized) return
+        profileAvatarJob?.cancel()
+        profileAvatarJob = null
+        val reqId = ++profileAvatarReqId
+        profileAvatarImage.setImageDrawable(null)
+        profileAvatarImage.visibility = View.GONE
+        if (current == null) {
+            profileAvatarInitial.text = "?"
+            profileAvatarBox.background = AvatarPalette.avatarDrawable(
+                AvatarPalette.resolve(),
+                0f,
+                dp(1).coerceAtLeast(1),
+                COLOR_PROFILE_AVATAR_RING,
+                oval = true,
+            )
+            return
+        }
+        val effectiveName = current.displayName.ifBlank { current.username }
+        val entry = AvatarPalette.resolve(
+            id = current.userId.takeIf { it.isNotBlank() },
+            name = effectiveName,
+            avatarColor = current.avatarColor,
+        )
+        profileAvatarBox.background = AvatarPalette.avatarDrawable(
+            entry,
+            0f,
+            dp(1).coerceAtLeast(1),
+            COLOR_PROFILE_AVATAR_RING,
+            oval = true,
+        )
+        profileAvatarInitial.text = effectiveName.trim().take(2).uppercase().ifEmpty { "?" }
+        val path = current.avatar?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        BackspaceApi.getCachedAvatar(path)?.let { cached ->
+            profileAvatarImage.setImageBitmap(cached)
+            profileAvatarImage.visibility = View.VISIBLE
+            return
+        }
+        val expectedToken = current.token
+        val expectedUserId = current.userId
+        val expectedUsername = current.username
+        profileAvatarJob = lifecycleScope.launch {
+            val bitmap = runCatching { BackspaceApi.loadChatAvatar(path) }.getOrNull() ?: return@launch
+            val active = session ?: return@launch
+            if (
+                reqId != profileAvatarReqId ||
+                active.token != expectedToken ||
+                active.username != expectedUsername ||
+                (expectedUserId.isNotEmpty() && active.userId.isNotEmpty() && active.userId != expectedUserId) ||
+                active.avatar?.trim() != path
+            ) {
+                return@launch
+            }
+            profileAvatarImage.setImageBitmap(bitmap)
+            profileAvatarImage.visibility = View.VISIBLE
         }
     }
 
@@ -527,6 +621,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        selfProfileJob?.cancel()
+        profileAvatarJob?.cancel()
         chatPane?.cancelDraftUploads()
         if (::dmChat.isInitialized) dmChat.cancelDraftUploads()
         if (::activeVoicePane.isInitialized) activeVoicePane.dispose()
@@ -742,11 +838,25 @@ class MainActivity : AppCompatActivity() {
             }
             setPadding(dp(12), dp(4), dp(6), dp(4))
         }
-        val profileLogo = android.widget.ImageView(this).apply {
-            setImageResource(R.mipmap.ic_backspace)
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        profileAvatarInitial = TextView(this).apply {
+            text = "?"
+            textSize = 13f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(COLOR_TEXT)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
         }
-        header.addView(profileLogo, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(10) })
+        profileAvatarImage = android.widget.ImageView(this).apply {
+            scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+            visibility = View.GONE
+        }
+        profileAvatarBox = android.widget.FrameLayout(this).apply {
+            clipToOutline = true
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            addView(profileAvatarInitial, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+            addView(profileAvatarImage, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
+        }
+        header.addView(profileAvatarBox, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(10) })
         userTitleText = TextView(this).apply {
             textSize = 15f
             maxLines = 1
@@ -1024,6 +1134,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderAuthMode() {
         val current = session
         if (current == null) {
+            renderOwnProfileAvatar(null)
             applyPasswordMask(passwordInput)
             loginContainer.visibility = View.VISIBLE
             mainContainer.visibility = View.GONE
@@ -1031,6 +1142,7 @@ class MainActivity : AppCompatActivity() {
             loginContainer.visibility = View.GONE
             mainContainer.visibility = View.VISIBLE
             userTitleText.text = current.displayName
+            renderOwnProfileAvatar(current)
         }
     }
 
@@ -1055,6 +1167,12 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             runCatching { BackspaceApi.login(user, pass) }
                 .onSuccess { auth ->
+                    selfProfileJob?.cancel()
+                    selfProfileJob = null
+                    selfProfileReqId++
+                    profileAvatarJob?.cancel()
+                    profileAvatarJob = null
+                    profileAvatarReqId++
                     sessionStore.save(auth)
                     session = auth
                     passwordInput.text.clear()
@@ -1062,7 +1180,7 @@ class MainActivity : AppCompatActivity() {
                     renderAuthMode()
                     maybeRequestNotificationPermission(autoOnly = true)
                     PushManager.syncRegistration(applicationContext, auth.token)
-                    ensureSelfUserId()
+                    refreshSelfProfile()
                     loadSpaces()
                     session?.token?.let(dmConnection::start)
                     showFriendHome()
@@ -1673,9 +1791,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applySessionUpdate(updated: AuthSession) {
+        selfProfileJob?.cancel()
+        selfProfileJob = null
+        selfProfileReqId++
         val merged = if (updated.userId.isBlank()) updated.copy(userId = session?.userId.orEmpty()) else updated
         val tokenChanged = session?.token != merged.token
         session = merged; sessionStore.save(merged); userTitleText.text = merged.displayName
+        renderOwnProfileAvatar(merged)
         if (tokenChanged) {
             chatPane?.onSessionTokenChanged(merged.token)
             if (::dmChat.isInitialized) dmChat.onSessionTokenChanged(merged.token)
@@ -1685,6 +1807,12 @@ class MainActivity : AppCompatActivity() {
     }
     private fun logout() {
         val previousToken = session?.token
+        selfProfileJob?.cancel()
+        selfProfileJob = null
+        selfProfileReqId++
+        profileAvatarJob?.cancel()
+        profileAvatarJob = null
+        profileAvatarReqId++
         pendingScreenShareSessionId = 0L
         pendingScreenShareIncludeAudio = false
         pendingScreenSharePreset = ScreenShareQualityPreset.DEFAULT
@@ -1755,5 +1883,6 @@ class MainActivity : AppCompatActivity() {
         val COLOR_TEXT = Color.parseColor("#EFEFEF")
         val COLOR_MUTED = Color.parseColor("#A0A0AA")
         val COLOR_RAIL_DIVIDER = Color.parseColor("#3E3E4B")
+        val COLOR_PROFILE_AVATAR_RING = Color.parseColor("#484354")
     }
 }

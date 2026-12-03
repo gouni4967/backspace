@@ -5,6 +5,8 @@ data class AuthSession(
     val username: String,
     val displayName: String,
     val userId: String = "",
+    val avatar: String? = null,
+    val avatarColor: String? = null,
 )
 
 data class SpaceItem(

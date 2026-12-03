@@ -85,7 +85,18 @@ object BackspaceApi {
             .ifBlank { user?.optString("display_name").orEmpty() }
             .ifBlank { resolvedUser }
         val userId = user?.optStr("id").orEmpty()
-        AuthSession(token = token, username = resolvedUser, displayName = displayName, userId = userId)
+        val avatar = user?.optStr("avatar")
+        val avatarColor = com.backspace.mobile.AvatarPalette.normalize(
+            user?.optStr("avatarColor") ?: user?.optStr("avatar_color")
+        )
+        AuthSession(
+            token = token,
+            username = resolvedUser,
+            displayName = displayName,
+            userId = userId,
+            avatar = avatar,
+            avatarColor = avatarColor,
+        )
     }
 
     suspend fun getSpaces(token: String): List<SpaceItem> = withContext(Dispatchers.IO) {
