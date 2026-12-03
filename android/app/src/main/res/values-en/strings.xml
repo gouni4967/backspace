@@ -960,4 +960,9 @@
     <string name="space_perm_connect">Join voice channels</string>
     <string name="space_perm_speak">Speak</string>
     <string name="space_perm_stream">Share screen</string>
+    <string name="chat_sticker_add_photo">Add from photos</string>
+    <string name="chat_sticker_name">Sticker name</string>
+    <string name="chat_sticker_save">Add to my stickers</string>
+    <string name="chat_sticker_saved">Sticker saved.</string>
+    <string name="chat_sticker_save_failed">Could not save the sticker.</string>
 </resources>
