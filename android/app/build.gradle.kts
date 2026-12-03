@@ -16,8 +16,8 @@ android {
         applicationId = "com.backspace.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 35
-        versionName = "0.1.34"
+        versionCode = 36
+        versionName = "0.1.35"
         buildConfigField("String", "BASE_URL", "\"https://backspace-public.tail613fc0.ts.net:8443\"")
         buildConfigField("boolean", "FCM_CONFIGURED", hasGoogleServices.toString())
     }
@@ -28,9 +28,8 @@ android {
 
     buildTypes {
         release {
-            val optimize = providers.gradleProperty("auditR8").orNull == "true"
-            isMinifyEnabled = optimize
-            if (optimize) proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
         }
     }
 
