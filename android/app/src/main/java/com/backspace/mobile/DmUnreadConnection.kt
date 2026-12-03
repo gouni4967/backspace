@@ -1,6 +1,7 @@
 package com.backspace.mobile
 
 import com.backspace.mobile.data.ChannelItem
+import com.backspace.mobile.net.ChatParityProtocol
 import okhttp3.*
 import org.json.JSONObject
 
@@ -45,6 +46,8 @@ internal class DmUnreadConnection(
     private val onVoicePresence: (VoicePresenceSnapshot) -> Unit = {},
     private val onNotificationSettingsChanged: () -> Unit = {},
     private val onIncomingMessageSound: (IncomingMessageSoundEvent) -> Unit = {},
+    private val onChatRealtimeEvent: (ChatRealtimeEvent) -> Unit = {},
+    private val onSelfUserResolved: (String) -> Unit = {},
 ) {
     private val lock = Any()
     private var socket: WebSocket? = null
@@ -73,30 +76,58 @@ internal class DmUnreadConnection(
                     "ready" -> {
                         handleReadyVoice(webSocket, obj)
                         handleReady(webSocket, obj)
+                        obj.optJSONObject("user")?.optStr("id")?.let(onSelfUserResolved)
                         onReady()
                     }
                     "message_created" -> {
                         val msg = obj.optJSONObject("message")
                         val cid = msg?.optStr("channelId")
-                        if (cid != null) {
+                        val parsed = ChatParityProtocol.parseRealtimeEvent(text)
+                        if (parsed != null) {
+                            onChatRealtimeEvent(parsed)
+                        } else if (cid != null) {
                             onMessage(cid)
+                        }
+                        if (cid != null) {
                             dispatchIncomingSound(msg, cid, isDm = false)
                         }
                     }
-                    "message_updated" ->
-                        obj.optJSONObject("message")?.optStr("channelId")?.let(onMessage)
+                    "message_updated" -> {
+                        val parsed = ChatParityProtocol.parseRealtimeEvent(text)
+                        if (parsed != null) onChatRealtimeEvent(parsed)
+                        else obj.optJSONObject("message")?.optStr("channelId")?.let(onMessage)
+                    }
                     "dm_message_created" -> {
                         val msg = obj.optJSONObject("message")
                         val cid = msg?.optStr("dmChannelId")
-                        if (cid != null) {
+                        val parsed = ChatParityProtocol.parseRealtimeEvent(text)
+                        if (parsed != null) {
+                            onChatRealtimeEvent(parsed)
+                        } else if (cid != null) {
                             onMessage(cid)
+                        }
+                        if (cid != null) {
                             dispatchIncomingSound(msg, cid, isDm = true)
                         }
                     }
-                    "dm_message_updated" ->
-                        obj.optJSONObject("message")?.optStr("dmChannelId")?.let(onMessage)
-                    "message_deleted" -> obj.optStr("channelId")?.let(onMessage)
-                    "dm_message_deleted" -> obj.optStr("dmChannelId")?.let(onMessage)
+                    "dm_message_updated" -> {
+                        val parsed = ChatParityProtocol.parseRealtimeEvent(text)
+                        if (parsed != null) onChatRealtimeEvent(parsed)
+                        else obj.optJSONObject("message")?.optStr("dmChannelId")?.let(onMessage)
+                    }
+                    "message_deleted" -> {
+                        val parsed = ChatParityProtocol.parseRealtimeEvent(text)
+                        if (parsed != null) onChatRealtimeEvent(parsed)
+                        else obj.optStr("channelId")?.let(onMessage)
+                    }
+                    "dm_message_deleted" -> {
+                        val parsed = ChatParityProtocol.parseRealtimeEvent(text)
+                        if (parsed != null) onChatRealtimeEvent(parsed)
+                        else obj.optStr("dmChannelId")?.let(onMessage)
+                    }
+                    "reaction_added", "reaction_removed" -> {
+                        ChatParityProtocol.parseRealtimeEvent(text)?.let(onChatRealtimeEvent)
+                    }
                     "friend_request_accepted", "friend_removed" -> onFriendsChanged()
                     "channel_unread_count" -> applyCounts(webSocket, obj)
                     "dm_channel_created" -> onRetry()
@@ -135,6 +166,22 @@ internal class DmUnreadConnection(
         if (!ws.send(payload.toString())) return false
         return true
     }
+
+    fun sendReactionAdd(messageId: String, emoji: String): Boolean {
+        val ws = synchronized(lock) { socket } ?: return false
+        val payload = runCatching { ChatParityProtocol.buildReactionWsEventJson(true, messageId, emoji) }.getOrNull()
+            ?: return false
+        return ws.send(payload)
+    }
+
+    fun sendReactionRemove(messageId: String, emoji: String): Boolean {
+        val ws = synchronized(lock) { socket } ?: return false
+        val payload = runCatching { ChatParityProtocol.buildReactionWsEventJson(false, messageId, emoji) }.getOrNull()
+            ?: return false
+        return ws.send(payload)
+    }
+
+    fun currentSelfUserId(): String? = synchronized(lock) { selfId }
 
     fun stop() {
         val ws = synchronized(lock) {

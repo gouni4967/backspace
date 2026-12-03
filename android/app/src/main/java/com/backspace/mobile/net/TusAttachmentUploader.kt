@@ -155,9 +155,14 @@ internal object TusAttachmentUploader {
         return "filename $nameB64,filetype $mimeB64"
     }
 
-    fun buildMessagePayloadJson(content: String, attachmentIds: List<String> = emptyList()): String {
+    fun buildMessagePayloadJson(
+        content: String,
+        attachmentIds: List<String> = emptyList(),
+        replyToId: String? = null,
+    ): String {
         val trimmed = content.trim()
         val cleanIds = attachmentIds.map { it.trim() }.filter { it.isNotEmpty() }
+        val cleanReplyToId = replyToId?.trim()?.takeIf { it.isNotEmpty() }
         if (trimmed.isEmpty() && cleanIds.isEmpty()) {
             throw IllegalArgumentException("Message content or attachments required")
         }
@@ -171,6 +176,10 @@ internal object TusAttachmentUploader {
                     appendJsonString(this, id)
                 }
                 append(']')
+            }
+            if (cleanReplyToId != null) {
+                append(",\"replyToId\":")
+                appendJsonString(this, cleanReplyToId)
             }
             append('}')
         }

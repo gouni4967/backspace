@@ -67,9 +67,25 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
     private val onSpaceJoined: () -> Unit,
     private val onNavigationChanged: () -> Unit,
     private val onEnsureNotificationPermission: () -> Unit = {},
+    private val currentUserIdProvider: () -> String? = { null },
+    private val onSendReactionAdd: (messageId: String, emoji: String) -> Boolean = { _, _ -> false },
+    private val onSendReactionRemove: (messageId: String, emoji: String) -> Boolean = { _, _ -> false },
 ) : LinearLayout(act) {
     var spaceId: String? = null; private var token: String? = null; private var ch: ChannelItem? = null
     private var msgs: List<MessageItem> = emptyList(); private var sending = false; private var loadReq = 0; private var sendReq = 0
+    private var replyTarget: MessageItem? = null
+    private var detachedFromPresent = false
+    private var detachedHasNewMessages = false
+    private var highlightedMessageId: String? = null
+    private var highlightClearJob: kotlinx.coroutines.Job? = null
+    private var editingMessageId: String? = null
+    private val reactionInFlight = ReactionInFlightTracker()
+    private val messageRowViews = LinkedHashMap<String, View>()
+    private var actionDialog: ChatMessageActionDialog? = null
+    private var reactionPickerDialog: ChatReactionPickerDialog? = null
+    private var editDialog: ChatMessageEditDialog? = null
+    private var searchDialog: ChatSearchDialog? = null
+    private var deleteConfirmDialog: androidx.appcompat.app.AlertDialog? = null
     private val draftAttachments = mutableListOf<DraftAttachment>()
     private val uploadJobs = LinkedHashMap<String, kotlinx.coroutines.Job>()
     private var draftSessionGen = 0
@@ -116,9 +132,78 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         addView(avatarImage, android.widget.FrameLayout.LayoutParams(-1, -1))
     }
     private val title = act.label("", 21f, C_TEXT, true).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }; private val topic = act.label("", 12f, C_MUTED).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END; visibility = GONE }
+    private val searchBtn = act.actionBtn(act.getString(R.string.chat_search_btn), C_SURF) { openSearchDialog() }.apply {
+        textSize = 12f
+        background = act.box(C_SURF, 10, C_BORDER)
+        setPadding(act.dp(10), act.dp(7), act.dp(10), act.dp(7))
+        contentDescription = act.getString(R.string.chat_search_btn_desc)
+        visibility = GONE
+    }
     private val notifBtn = act.actionBtn(act.getString(R.string.chat_notif_btn), C_SURF) { onNotificationButtonClick() }.apply {
         textSize = 12f
         setPadding(act.dp(10), act.dp(7), act.dp(10), act.dp(7))
+    }
+    private val detachedBannerText = act.label(act.getString(R.string.chat_detached_banner), 12.5f, C_LAVENDER, true).apply {
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    }
+    private val detachedBanner = LinearLayout(act).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = act.box(0xFF26213C.toInt(), 10, 0xFF4F4285.toInt())
+        setPadding(act.dp(12), act.dp(7), act.dp(8), act.dp(7))
+        visibility = GONE
+        addView(detachedBannerText, LayoutParams(0, -2, 1f).apply { marginEnd = act.dp(8) })
+        addView(
+            act.actionBtn(act.getString(R.string.chat_detached_jump_latest), C_ACCENT) { returnToLatestMessages() }.apply {
+                textSize = 12f
+                setTextColor(Color.WHITE)
+                setTypeface(null, Typeface.BOLD)
+                setPadding(act.dp(10), act.dp(5), act.dp(10), act.dp(5))
+            },
+            LayoutParams(-2, -2),
+        )
+    }
+    private val replyBannerTitle = act.label("", 12f, C_LAVENDER, true).apply {
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    }
+    private val replyBannerPreview = act.label("", 12f, C_MUTED).apply {
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+    }
+    private val replyBanner = LinearLayout(act).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = act.box(0xFF221F34.toInt(), 10, 0xFF473E73.toInt())
+        setPadding(act.dp(10), act.dp(7), act.dp(6), act.dp(7))
+        visibility = GONE
+        addView(
+            View(act).apply { background = act.box(C_ACCENT, 2) },
+            LayoutParams(act.dp(3), act.dp(30)).apply { marginEnd = act.dp(8) },
+        )
+        addView(
+            LinearLayout(act).apply {
+                orientation = VERTICAL
+                addView(replyBannerTitle)
+                addView(replyBannerPreview, LayoutParams(-1, -2).apply { topMargin = act.dp(1) })
+            },
+            LayoutParams(0, -2, 1f).apply { marginEnd = act.dp(6) },
+        )
+        addView(
+            act.actionBtn("×", Color.TRANSPARENT) { setReplyTarget(null) }.apply {
+                textSize = 16f
+                setTextColor(C_MUTED)
+                background = act.box(0x22FFFFFF, 8)
+                minWidth = act.dp(32)
+                minimumWidth = act.dp(32)
+                minHeight = act.dp(32)
+                minimumHeight = act.dp(32)
+                setPadding(act.dp(6), act.dp(2), act.dp(6), act.dp(2))
+                contentDescription = act.getString(R.string.chat_reply_cancel_desc)
+            },
+            LayoutParams(-2, -2),
+        )
     }
     private val status = act.label("", 12f, C_MUTED).apply { setPadding(0, act.dp(4), 0, act.dp(4)); visibility = GONE }; private val readOnly = act.label(act.getString(R.string.chat_read_only_banner), 12f, C_MUTED).apply { gravity = Gravity.CENTER; background = act.box(C_SURF, 10); setPadding(act.dp(12), act.dp(10), act.dp(12), act.dp(10)); visibility = GONE }
     private val list = LinearLayout(act).apply { orientation = VERTICAL }; private val scroll = ScrollView(act).apply { addView(list, ViewGroup.LayoutParams(-1, -2)) }
@@ -163,11 +248,14 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
             addView(act.actionBtn("←", C_SURF) { close() }.apply { background = act.box(C_SURF, 10, 0xFF3A3552.toInt()); contentDescription = act.getString(R.string.common_back) }, LayoutParams(-2, -2))
             addView(avatarBadge, LayoutParams(act.dp(46), act.dp(46)).apply { marginStart = act.dp(8) })
             addView(LinearLayout(act).apply { orientation = VERTICAL; addView(title); addView(topic) }, LayoutParams(0, -2, 1f).apply { marginStart = act.dp(8); marginEnd = act.dp(8) })
+            addView(searchBtn, LayoutParams(-2, -2).apply { marginEnd = act.dp(6) })
             addView(notifBtn, LayoutParams(-2, -2))
         }
         addView(top, LayoutParams(-1, -2).apply { bottomMargin = act.dp(8) })
         addView(View(act).apply { setBackgroundColor(0xFF2A2738.toInt()) }, LayoutParams(-1, act.dp(1).coerceAtLeast(1)).apply { bottomMargin = act.dp(4) })
         addView(status, LayoutParams(-1, -2)); addView(scroll, LayoutParams(-1, 0, 1f))
+        addView(detachedBanner, LayoutParams(-1, -2).apply { topMargin = act.dp(6) })
+        addView(replyBanner, LayoutParams(-1, -2).apply { topMargin = act.dp(6) })
         addView(draftAttachmentsScroll, LayoutParams(-1, -2).apply { topMargin = act.dp(6) })
         addView(composer, LayoutParams(-1, -2).apply { topMargin = act.dp(8); bottomMargin = act.dp(4) }); addView(readOnly, LayoutParams(-1, -2).apply { topMargin = act.dp(8); bottomMargin = act.dp(4) })
     }
@@ -175,11 +263,20 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
     fun sync(auth: String, updated: ChannelItem) {
         val clearDrafts = ChatAttachmentDraftPolicy.shouldClearAttachmentsOnSync(ch, token, updated, auth)
         val hadDrafts = draftAttachments.isNotEmpty()
+        val channelSwitched = ch?.id != updated.id || ch?.origin != updated.origin || token != auth
         if (clearDrafts || !updated.canAttachFiles()) dismissAttachMenu()
         if (clearDrafts) clearDraftAttachments()
+        if (channelSwitched || !updated.canReply()) setReplyTarget(null)
+        if (channelSwitched || !ChatMessagePermissions.canSearch(updated)) dismissSearchDialog()
         token = auth; ch = updated; syncChrome(updated)
+        if (visibility == VISIBLE && msgs.isNotEmpty()) render(preserveScroll = true)
         if (clearDrafts && hadDrafts && !updated.canAttachFiles() && updated.can(ChannelItem.SEND)) {
             setStatus(act.getString(R.string.chat_attach_no_permission))
+        }
+    }
+    fun onSelfUserResolved() {
+        if (visibility == VISIBLE && ch != null && msgs.isNotEmpty()) {
+            render(preserveScroll = true)
         }
     }
     fun onSessionTokenChanged(newToken: String) {
@@ -187,9 +284,12 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         val hadDrafts = draftAttachments.isNotEmpty()
         dismissAttachMenu()
         dismissImagePreview()
+        dismissParityDialogs()
         cancelThumbnailLoads()
         BackspaceApi.clearChatImageCache()
         clearDraftAttachments()
+        setReplyTarget(null)
+        reactionInFlight.clearAll()
         token = newToken
         if (visibility == VISIBLE) {
             ch?.let(::syncChrome)
@@ -199,6 +299,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
     fun cancelDraftUploads() {
         dismissAttachMenu()
         dismissImagePreview()
+        dismissParityDialogs()
         cancelThumbnailLoads()
         clearDraftAttachments()
     }
@@ -206,15 +307,23 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         super.onDetachedFromWindow()
         dismissAttachMenu()
         dismissImagePreview()
+        dismissParityDialogs()
         cancelThumbnailLoads()
     }
     fun close() {
         ch?.id?.let { ActiveConversationTracker.clearIfCurrent(it) }
         dismissAttachMenu()
         dismissImagePreview()
+        dismissParityDialogs()
         cancelThumbnailLoads()
         notifDialog?.dismiss(); notifDialog = null
         clearDraftAttachments()
+        highlightClearJob?.cancel(); highlightClearJob = null
+        highlightedMessageId = null
+        detachedFromPresent = false; detachedHasNewMessages = false; renderDetachedBanner()
+        setReplyTarget(null)
+        reactionInFlight.clearAll()
+        messageRowViews.clear()
         incomingRefresh?.cancel(); avatarRequest?.cancel(); dmProfile = null; isGroupDm = false; afterRead = null
         loadReq++; sendReq++; notifReq++; notifSaving = false; notifLoaded = false
         dmNotifMuted = false; dmNotifMutedUntil = null; channelNotifLevel = null; spaceNotifLevel = "mentions"
@@ -233,10 +342,79 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
     fun receiveChatChange(id: String? = null) {
         val channel = ch ?: return
         if (visibility != VISIBLE || (id != null && channel.id != id)) return
+        if (detachedFromPresent) return
         incomingRefresh?.cancel()
         incomingRefresh = act.lifecycleScope.launch {
             kotlinx.coroutines.delay(160)
-            if (visibility == VISIBLE && ch?.id == channel.id) load(background = true)
+            if (visibility == VISIBLE && ch?.id == channel.id && !detachedFromPresent) load(background = true)
+        }
+    }
+
+    fun receiveRealtimeEvent(event: ChatRealtimeEvent) {
+        val channel = ch ?: return
+        if (visibility != VISIBLE) return
+        when (event) {
+            is ChatRealtimeEvent.MessageCreated -> {
+                if (event.channelId != channel.id || event.isDm != channel.isDm) return
+                val applied = ChatMessageListReducer.applyMessageCreated(msgs, event.message, detachedFromPresent)
+                if (applied.deferredBecauseDetached) {
+                    detachedHasNewMessages = true
+                    renderDetachedBanner()
+                    return
+                }
+                if (applied.appended) {
+                    val wasNearBottom = !scroll.canScrollVertically(1)
+                    msgs = applied.messages
+                    render(preserveScroll = !wasNearBottom)
+                    ackLatestIfAttached(channel)
+                }
+            }
+            is ChatRealtimeEvent.MessageUpdated -> {
+                if (event.channelId != channel.id || event.isDm != channel.isDm) return
+                if (replyTarget?.id == event.message.id) {
+                    replyTarget = event.message
+                    renderReplyBanner()
+                }
+                val updated = ChatMessageListReducer.applyMessageUpdated(msgs, event.message)
+                if (updated !== msgs) {
+                    msgs = updated
+                    render(preserveScroll = true)
+                }
+            }
+            is ChatRealtimeEvent.MessageDeleted -> {
+                if (event.channelId != channel.id || event.isDm != channel.isDm) return
+                if (replyTarget?.id == event.messageId) {
+                    setReplyTarget(null)
+                }
+                if (editingMessageId == event.messageId) {
+                    editDialog?.dismiss(); editDialog = null; editingMessageId = null
+                }
+                val updated = ChatMessageListReducer.applyMessageDeleted(msgs, event.messageId)
+                if (updated !== msgs) {
+                    msgs = updated
+                    render(preserveScroll = true)
+                }
+            }
+            is ChatRealtimeEvent.ReactionAdded -> {
+                if (event.reaction.userId == currentUserIdProvider()) {
+                    reactionInFlight.clear(event.messageId, event.reaction.emoji)
+                }
+                val updated = ChatReactionReducer.applyReactionAdded(msgs, event.messageId, event.reaction)
+                if (updated !== msgs) {
+                    msgs = updated
+                    render(preserveScroll = true)
+                }
+            }
+            is ChatRealtimeEvent.ReactionRemoved -> {
+                if (event.userId == currentUserIdProvider()) {
+                    reactionInFlight.clear(event.messageId, event.emoji)
+                }
+                val updated = ChatReactionReducer.applyReactionRemoved(msgs, event.messageId, event.userId, event.emoji)
+                if (updated !== msgs) {
+                    msgs = updated
+                    render(preserveScroll = true)
+                }
+            }
         }
     }
 
@@ -245,6 +423,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         dmProfile = profile
         this.isGroupDm = target.type == "dm" && isGroupDm
         notifDialog?.dismiss(); notifDialog = null
+        dismissParityDialogs()
         showConversationAvatar(target, profile)
         val resetDrafts = ChatAttachmentDraftPolicy.shouldResetDraftsOnOpen(ch, token, target, auth)
         dismissAttachMenu()
@@ -252,17 +431,23 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
             dismissImagePreview()
             cancelThumbnailLoads()
             clearDraftAttachments()
+            setReplyTarget(null)
+            reactionInFlight.clearAll()
+            highlightClearJob?.cancel(); highlightClearJob = null
+            highlightedMessageId = null
+            detachedFromPresent = false; detachedHasNewMessages = false
             input.text.clear()
             msgs = emptyList()
-        } else if (!target.canAttachFiles()) {
-            clearDraftAttachments()
+        } else {
+            if (!target.canAttachFiles()) clearDraftAttachments()
+            if (!target.canReply()) setReplyTarget(null)
         }
         token = auth; spaceId = sid; ch = target; sending = false; sendReq++; notifSaving = false; notifLoaded = false
         dmNotifMuted = false; dmNotifMutedUntil = null; channelNotifLevel = null; spaceNotifLevel = "mentions"
         channelNotifMuted = false; channelNotifMutedUntil = null; spaceNotifMuted = false; spaceNotifMutedUntil = null
         ActiveConversationTracker.setActive(target.id, isDm = target.type == "dm")
         PushManager.cancelConversationNotification(act, target.id)
-        listPane.visibility = GONE; visibility = VISIBLE; backCb.isEnabled = true; onNavigationChanged(); syncChrome(target); renderNotificationButton(); load(); loadNotificationState()
+        listPane.visibility = GONE; visibility = VISIBLE; backCb.isEnabled = true; onNavigationChanged(); syncChrome(target); renderDetachedBanner(); renderReplyBanner(); renderNotificationButton(); load(); loadNotificationState()
     }
     private fun showConversationAvatar(target: ChannelItem, profile: HomeFriend?) {
         avatarRequest?.cancel()
@@ -297,6 +482,9 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         composer.visibility = if (canSend) VISIBLE else GONE
         readOnly.visibility = if (canSend) GONE else VISIBLE
         attachBtn.visibility = if (c.canAttachFiles()) VISIBLE else GONE
+        searchBtn.visibility = if (ChatMessagePermissions.canSearch(c)) VISIBLE else GONE
+        renderDetachedBanner()
+        renderReplyBanner()
         renderDraftAttachments()
         syncComposerControls()
         renderNotificationButton()
@@ -329,6 +517,387 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
     private fun dismissImagePreview() {
         imagePreviewDialog?.dismiss()
         imagePreviewDialog = null
+    }
+
+    private fun dismissSearchDialog() {
+        searchDialog?.dismiss()
+        searchDialog = null
+    }
+
+    private fun dismissParityDialogs() {
+        actionDialog?.dismiss(); actionDialog = null
+        reactionPickerDialog?.dismiss(); reactionPickerDialog = null
+        editDialog?.dismiss(); editDialog = null; editingMessageId = null
+        deleteConfirmDialog?.dismiss(); deleteConfirmDialog = null
+        dismissSearchDialog()
+    }
+
+    private fun renderDetachedBanner() {
+        detachedBanner.visibility = if (detachedFromPresent) VISIBLE else GONE
+        if (detachedFromPresent) {
+            detachedBannerText.text = act.getString(
+                if (detachedHasNewMessages) R.string.chat_detached_new_messages else R.string.chat_detached_banner,
+            )
+        }
+    }
+
+    private fun renderReplyBanner() {
+        val target = replyTarget
+        val canShow = target != null && ch?.canReply() == true
+        replyBanner.visibility = if (canShow) VISIBLE else GONE
+        if (canShow && target != null) {
+            replyBannerTitle.text = act.getString(R.string.chat_reply_banner_title, target.authorName)
+            replyBannerPreview.text = ChatMessageListReducer.replyPreviewSnippet(
+                content = target.content,
+                hasAttachments = target.attachments.isNotEmpty(),
+                attachmentFallback = act.getString(R.string.chat_reply_attachment_fallback),
+                emptyFallback = act.getString(R.string.chat_no_content),
+                maxLength = 100,
+            )
+        }
+    }
+
+    private fun setReplyTarget(target: MessageItem?) {
+        replyTarget = target
+        renderReplyBanner()
+        if (target != null && composer.visibility == VISIBLE) {
+            input.requestFocus()
+        }
+    }
+
+    private fun ackLatestIfAttached(c: ChannelItem) {
+        if (detachedFromPresent) return
+        msgs.mapNotNull { message -> message.id.toBigIntegerOrNull() }.maxOrNull()?.let { id ->
+            afterRead?.invoke(c.id, id.toString())
+        }
+    }
+
+    private fun returnToLatestMessages() {
+        detachedFromPresent = false
+        detachedHasNewMessages = false
+        highlightedMessageId = null
+        highlightClearJob?.cancel(); highlightClearJob = null
+        renderDetachedBanner()
+        load(background = false)
+    }
+
+    private fun openSearchDialog() {
+        val auth = token ?: return
+        val c = ch ?: return
+        if (!ChatMessagePermissions.canSearch(c)) return
+        dismissSearchDialog()
+        lateinit var dialog: ChatSearchDialog
+        dialog = ChatSearchDialog(
+            context = act,
+            scope = act.lifecycleScope,
+            conversationTitle = if (c.isText) "#${c.name}" else c.name,
+            performSearch = { q, from, has, offset, limit ->
+                BackspaceApi.searchMessages(
+                    token = auth,
+                    channelId = c.id,
+                    query = q,
+                    from = from,
+                    has = has,
+                    offset = offset,
+                    limit = limit,
+                    dm = c.isDm,
+                    channelOrigin = c.origin,
+                )
+            },
+            onJumpToMessage = { targetId -> jumpToMessage(targetId) },
+            onDismissed = {
+                if (searchDialog === dialog) searchDialog = null
+            },
+        )
+        searchDialog = dialog
+        dialog.show()
+    }
+
+    private fun jumpToMessage(messageId: String) {
+        val auth = token ?: return
+        val c = ch ?: return
+        if (msgs.any { it.id == messageId } && messageRowViews.containsKey(messageId)) {
+            highlightAndScrollToMessage(messageId)
+            return
+        }
+        val req = ++loadReq
+        setStatus(act.getString(R.string.chat_loading_messages))
+        act.lifecycleScope.launch {
+            runCatching {
+                BackspaceApi.getMessagesAround(
+                    token = auth,
+                    channelId = c.id,
+                    messageId = messageId,
+                    limit = ChatMessageListReducer.DEFAULT_AROUND_LIMIT,
+                    dm = c.isDm,
+                    channelOrigin = c.origin,
+                )
+            }.onSuccess { window ->
+                if (req != loadReq || ch?.id != c.id || token != auth) return@onSuccess
+                val reachesPresent = ChatMessageListReducer.aroundReachesPresent(
+                    messages = window,
+                    targetMessageId = messageId,
+                    limit = ChatMessageListReducer.DEFAULT_AROUND_LIMIT,
+                )
+                detachedFromPresent = !reachesPresent
+                detachedHasNewMessages = false
+                msgs = window
+                highlightedMessageId = messageId
+                setStatus(null)
+                renderDetachedBanner()
+                render(scrollToMessageId = messageId)
+                scheduleHighlightClear(messageId)
+                if (reachesPresent) ackLatestIfAttached(c)
+            }.onFailure { err ->
+                if (req != loadReq || ch?.id != c.id || token != auth) return@onFailure
+                setStatus(null)
+                val statusCode = (err as? ApiHttpException)?.statusCode
+                val msg = if (statusCode == 404) {
+                    act.getString(R.string.chat_jump_not_found)
+                } else {
+                    err.message?.takeIf { it.isNotBlank() } ?: act.getString(R.string.chat_jump_failed)
+                }
+                android.widget.Toast.makeText(act, msg, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun highlightAndScrollToMessage(messageId: String) {
+        highlightedMessageId?.let { prev ->
+            if (prev != messageId) messageRowViews[prev]?.background = null
+        }
+        highlightedMessageId = messageId
+        val row = messageRowViews[messageId] ?: return
+        row.background = act.box(0x387C6CF6, 10, C_ACCENT)
+        scrollToMessageView(row)
+        scheduleHighlightClear(messageId)
+    }
+
+    private fun scheduleHighlightClear(messageId: String) {
+        highlightClearJob?.cancel()
+        highlightClearJob = act.lifecycleScope.launch {
+            kotlinx.coroutines.delay(1800L)
+            if (highlightedMessageId == messageId) {
+                highlightedMessageId = null
+                messageRowViews[messageId]?.background = null
+            }
+        }
+    }
+
+    private fun scrollToMessageView(targetView: View) {
+        scroll.post {
+            var y = 0
+            var current: View? = targetView
+            while (current != null && current !== list) {
+                y += current.top
+                current = current.parent as? View
+            }
+            val centered = (y - ((scroll.height - targetView.height) / 2)).coerceAtLeast(0)
+            scroll.smoothScrollTo(0, centered)
+        }
+    }
+
+    private fun openMessageActionSheet(message: MessageItem) {
+        val c = ch ?: return
+        val current = msgs.firstOrNull { it.id == message.id } ?: message
+        val uid = currentUserIdProvider()
+        if (!ChatMessagePermissions.hasAnyLongPressAction(c, current, uid)) return
+        actionDialog?.dismiss()
+        val reactedByMe = current.reactions
+            .filter { !uid.isNullOrBlank() && it.userId == uid }
+            .mapTo(HashSet()) { it.emoji }
+        lateinit var dialog: ChatMessageActionDialog
+        dialog = ChatMessageActionDialog(
+            context = act,
+            message = current,
+            canAddReaction = ChatMessagePermissions.canAddReaction(c, current),
+            canReply = ChatMessagePermissions.canReply(c, current),
+            canCopy = ChatMessagePermissions.canCopyText(current),
+            canEdit = ChatMessagePermissions.canEdit(c, current, uid),
+            canDelete = ChatMessagePermissions.canDelete(c, current, uid),
+            reactedEmojis = reactedByMe,
+            onQuickReaction = { emoji -> toggleReaction(current, emoji) },
+            onOpenEmojiPicker = { openReactionPicker(current) },
+            onReply = { setReplyTarget(current) },
+            onCopy = { copyMessageText(current) },
+            onEdit = { openEditMessageDialog(current) },
+            onDelete = { confirmDeleteMessage(current) },
+            onDismissed = {
+                if (actionDialog === dialog) actionDialog = null
+            },
+        )
+        actionDialog = dialog
+        dialog.show()
+    }
+
+    private fun copyMessageText(message: MessageItem) {
+        val content = message.content?.takeIf { it.isNotBlank() } ?: return
+        val clipboard = act.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager ?: return
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("message", content))
+        android.widget.Toast.makeText(act, act.getString(R.string.chat_action_copied), android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    private fun openReactionPicker(message: MessageItem) {
+        val c = ch ?: return
+        if (!ChatMessagePermissions.canAddReaction(c, message)) return
+        reactionPickerDialog?.dismiss()
+        lateinit var dialog: ChatReactionPickerDialog
+        dialog = ChatReactionPickerDialog(
+            context = act,
+            onEmojiSelected = { emoji -> toggleReaction(message, emoji) },
+            onDismissed = {
+                if (reactionPickerDialog === dialog) reactionPickerDialog = null
+            },
+        )
+        reactionPickerDialog = dialog
+        dialog.show()
+    }
+
+    private fun toggleReaction(message: MessageItem, emoji: String) {
+        val c = ch ?: return
+        val latest = msgs.firstOrNull { it.id == message.id } ?: message
+        val uid = currentUserIdProvider()
+        when (ChatMessagePermissions.reactionToggleAction(c, latest, emoji, uid)) {
+            ReactionToggleAction.BLOCKED -> return
+            ReactionToggleAction.REMOVE -> {
+                reactionInFlight.clear(latest.id, emoji)
+                if (!onSendReactionRemove(latest.id, emoji)) {
+                    android.widget.Toast.makeText(act, act.getString(R.string.chat_reaction_unavailable), android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+            ReactionToggleAction.ADD -> {
+                val now = System.currentTimeMillis()
+                if (reactionInFlight.isInFlight(latest.id, emoji, now)) return
+                if (onSendReactionAdd(latest.id, emoji)) {
+                    reactionInFlight.markSent(latest.id, emoji, now)
+                } else {
+                    android.widget.Toast.makeText(act, act.getString(R.string.chat_reaction_unavailable), android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun showReactorsDialog(group: ReactionGroup) {
+        val namesText = group.reactorNames.joinToString("\n")
+        androidx.appcompat.app.AlertDialog.Builder(act)
+            .setTitle(act.getString(R.string.chat_reaction_reactors_title, group.emoji, group.count))
+            .setMessage(namesText)
+            .setPositiveButton(act.getString(R.string.common_close), null)
+            .show()
+    }
+
+    private fun openEditMessageDialog(message: MessageItem) {
+        val auth = token ?: return
+        val c = ch ?: return
+        if (!ChatMessagePermissions.canEdit(c, message, currentUserIdProvider())) return
+        editDialog?.dismiss()
+        editingMessageId = message.id
+        lateinit var dialog: ChatMessageEditDialog
+        dialog = ChatMessageEditDialog(
+            context = act,
+            originalContent = message.content.orEmpty(),
+            onSave = { newContent ->
+                dialog.setBusy(true)
+                act.lifecycleScope.launch {
+                    runCatching {
+                        BackspaceApi.editMessage(
+                            token = auth,
+                            messageId = message.id,
+                            content = newContent,
+                            dm = c.isDm,
+                            channelOrigin = c.origin,
+                        )
+                    }.onSuccess { updated ->
+                        if (ch?.id != c.id || token != auth) return@onSuccess
+                        msgs = ChatMessageListReducer.applyMessageUpdated(msgs, updated)
+                        if (replyTarget?.id == updated.id) {
+                            replyTarget = updated
+                            renderReplyBanner()
+                        }
+                        dialog.dismiss()
+                        if (editDialog === dialog) {
+                            editDialog = null
+                            editingMessageId = null
+                        }
+                        render(preserveScroll = true)
+                    }.onFailure { err ->
+                        if (ch?.id != c.id || token != auth) return@onFailure
+                        val errText = err.message?.takeIf { it.isNotBlank() } ?: act.getString(R.string.chat_edit_failed)
+                        if (dialog.isShowing) {
+                            dialog.setBusy(false)
+                            dialog.showError(errText)
+                        } else {
+                            setStatus(errText)
+                        }
+                    }
+                }
+            },
+            onDismissed = {
+                if (editDialog === dialog) {
+                    editDialog = null
+                    editingMessageId = null
+                }
+            },
+        )
+        editDialog = dialog
+        dialog.show()
+    }
+
+    private fun confirmDeleteMessage(message: MessageItem) {
+        val auth = token ?: return
+        val c = ch ?: return
+        if (!ChatMessagePermissions.canDelete(c, message, currentUserIdProvider())) return
+        deleteConfirmDialog?.dismiss()
+        val preview = ChatMessageListReducer.replyPreviewSnippet(
+            content = message.content,
+            hasAttachments = message.attachments.isNotEmpty(),
+            attachmentFallback = act.getString(R.string.chat_reply_attachment_fallback),
+            emptyFallback = "",
+            maxLength = 100,
+        )
+        val body = if (preview.isNotEmpty()) {
+            act.getString(R.string.chat_delete_confirm_with_preview, preview)
+        } else {
+            act.getString(R.string.chat_delete_confirm_body)
+        }
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(act)
+            .setTitle(act.getString(R.string.chat_delete_confirm_title))
+            .setMessage(body)
+            .setNegativeButton(act.getString(R.string.common_cancel), null)
+            .setPositiveButton(act.getString(R.string.chat_delete_confirm_action), null)
+            .show()
+        deleteConfirmDialog = dialog
+        dialog.setOnDismissListener {
+            if (deleteConfirmDialog === dialog) deleteConfirmDialog = null
+        }
+        val confirmBtn = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+        confirmBtn.setTextColor(0xFFFDA4AF.toInt())
+        confirmBtn.setOnClickListener {
+            confirmBtn.isEnabled = false
+            act.lifecycleScope.launch {
+                val result = runCatching {
+                    BackspaceApi.deleteMessage(
+                        token = auth,
+                        messageId = message.id,
+                        dm = c.isDm,
+                        channelOrigin = c.origin,
+                    )
+                }
+                if (ch?.id != c.id || token != auth) return@launch
+                val alreadyGone = (result.exceptionOrNull() as? ApiHttpException)?.statusCode == 404
+                if (result.isSuccess || alreadyGone) {
+                    dialog.dismiss()
+                    if (replyTarget?.id == message.id) setReplyTarget(null)
+                    msgs = ChatMessageListReducer.applyMessageDeleted(msgs, message.id)
+                    render(preserveScroll = true)
+                } else {
+                    confirmBtn.isEnabled = true
+                    val errText = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                        ?: act.getString(R.string.chat_delete_failed)
+                    android.widget.Toast.makeText(act, errText, android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
     }
 
     private fun cancelThumbnailLoads() {
@@ -1114,16 +1683,19 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
     }
     private fun load(background: Boolean = false) {
         val auth = token ?: return; val c = ch ?: return; val req = ++loadReq
-        if (!c.can(ChannelItem.HISTORY)) { setStatus(act.getString(R.string.chat_no_history_permission)); render(); return }
+        if (!c.isDm && !c.can(ChannelItem.HISTORY)) { setStatus(act.getString(R.string.chat_no_history_permission)); render(); return }
         if (!background) { setStatus(act.getString(R.string.chat_loading_messages)); render(loading = true) }
         act.lifecycleScope.launch {
             runCatching { BackspaceApi.getMessages(auth, c.id, dm = c.type == "dm", channelOrigin = c.origin) }
                 .onSuccess {
                     if (req == loadReq && ch?.id == c.id && token == auth) {
+                        detachedFromPresent = false
+                        detachedHasNewMessages = false
+                        renderDetachedBanner()
                         msgs = it
                         if (!background || !ChatAttachmentDraftPolicy.hasFailed(draftAttachments)) setStatus(null)
                         render(preserveScroll = background)
-                        msgs.mapNotNull { message -> message.id.toBigIntegerOrNull() }.maxOrNull()?.let { id -> afterRead?.invoke(c.id, id.toString()) }
+                        ackLatestIfAttached(c)
                     }
                 }
                 .onFailure { if (req == loadReq && ch?.id == c.id && token == auth) { val m = it.message ?: act.getString(R.string.chat_load_messages_failed); setStatus(m); render(error = m, preserveScroll = background) } }
@@ -1147,6 +1719,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         if (!ChatAttachmentDraftPolicy.canSendMessage(c, rawText, draftAttachments, sending)) return
         val text = rawText.trim()
         val attachmentIds = ChatAttachmentDraftPolicy.readyAttachmentIds(draftAttachments)
+        val activeReply = replyTarget
         dismissAttachMenu()
         val req = ++sendReq; val gen = draftSessionGen; sending = true; syncChrome(c); setStatus(null)
         act.lifecycleScope.launch {
@@ -1157,6 +1730,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                     content = text,
                     dm = c.type == "dm",
                     attachmentIds = attachmentIds,
+                    replyToId = activeReply?.id,
                     channelOrigin = c.origin,
                 )
             }
@@ -1165,15 +1739,25 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                         sending = false
                         input.text.clear()
                         draftAttachments.clear()
-                        if (msgs.none { it.id == s.id }) msgs = msgs + s
-                        syncChrome(c)
-                        render()
+                        if (replyTarget?.id == activeReply?.id) setReplyTarget(null)
+                        if (detachedFromPresent) {
+                            syncChrome(c)
+                            returnToLatestMessages()
+                        } else {
+                            if (msgs.none { it.id == s.id }) msgs = msgs + s
+                            syncChrome(c)
+                            render()
+                            ackLatestIfAttached(c)
+                        }
                     }
                 }
                 .onFailure { err ->
                     if (req == sendReq && gen == draftSessionGen && ch?.id == c.id && token == auth) {
                         sending = false
                         val errorCode = (err as? ApiHttpException)?.errorCode
+                        if (activeReply != null && !ChatMessageListReducer.shouldRestoreReplyOnSendError(errorCode)) {
+                            if (replyTarget?.id == activeReply.id) setReplyTarget(null)
+                        }
                         if (attachmentIds.isNotEmpty() && ChatAttachmentDraftPolicy.isAttachmentInvalidError(errorCode)) {
                             val reuploadMsg = err.message?.takeIf { it.isNotBlank() }
                                 ?: act.getString(R.string.chat_attachment_reupload_required)
@@ -1191,7 +1775,12 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                             }
                         }
                         syncChrome(c)
-                        setStatus(err.message ?: act.getString(R.string.chat_send_failed))
+                        val displayErr = if (errorCode == "reply_target_invalid") {
+                            act.getString(R.string.chat_reply_target_invalid)
+                        } else {
+                            err.message ?: act.getString(R.string.chat_send_failed)
+                        }
+                        setStatus(displayErr)
                     }
                 }
         }
@@ -1250,11 +1839,17 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         }
     }
 
-    private fun render(loading: Boolean = false, error: String? = null, preserveScroll: Boolean = false) {
-        val priorScroll = scroll.scrollY.takeIf { preserveScroll && scroll.canScrollVertically(1) }
+    private fun render(
+        loading: Boolean = false,
+        error: String? = null,
+        preserveScroll: Boolean = false,
+        scrollToMessageId: String? = null,
+    ) {
+        val priorScroll = scroll.scrollY.takeIf { preserveScroll && scrollToMessageId == null && scroll.canScrollVertically(1) }
         cancelThumbnailLoads()
+        messageRowViews.clear()
         list.removeAllViews(); val c = ch ?: return
-        val empty = when { loading && msgs.isEmpty() -> act.getString(R.string.chat_loading_messages_empty); error != null && msgs.isEmpty() -> error; msgs.isEmpty() -> when { !c.can(ChannelItem.HISTORY) -> act.getString(R.string.chat_no_history_empty); c.can(ChannelItem.SEND) -> act.getString(R.string.chat_empty_can_send); else -> act.getString(R.string.chat_empty) }; else -> null }
+        val empty = when { loading && msgs.isEmpty() -> act.getString(R.string.chat_loading_messages_empty); error != null && msgs.isEmpty() -> error; msgs.isEmpty() -> when { !c.isDm && !c.can(ChannelItem.HISTORY) -> act.getString(R.string.chat_no_history_empty); c.can(ChannelItem.SEND) -> act.getString(R.string.chat_empty_can_send); else -> act.getString(R.string.chat_empty) }; else -> null }
         if (empty != null) { list.addView(act.label(empty, 13f, C_MUTED).apply { setPadding(act.dp(6), act.dp(14), act.dp(6), act.dp(6)) }); if (error != null) list.addView(act.actionBtn(act.getString(R.string.common_retry), C_SURF) { load() }, LayoutParams(-2, -2).apply { topMargin = act.dp(8) }); return }
         var previous: MessageItem? = null
         var previousDay: String? = null
@@ -1269,7 +1864,8 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                 }, LayoutParams(-1, -2))
             }
             val prior = previous
-            val continues = prior != null && !dayChanged && message.type != "system" && prior.type != "system" &&
+            val hasReply = message.replyTo != null || !message.replyToId.isNullOrBlank()
+            val continues = prior != null && !dayChanged && !hasReply && message.type != "system" && prior.type != "system" &&
                 message.authorId != null && message.authorId == prior.authorId &&
                 message.createdAt > 0 && prior.createdAt > 0 &&
                 message.createdAt - prior.createdAt in 0L..60_000L
@@ -1278,7 +1874,12 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
             previous = message
             previousDay = day
         }
-        scroll.post { if (priorScroll == null) scroll.fullScroll(View.FOCUS_DOWN) else scroll.scrollTo(0, priorScroll) }
+        val jumpTarget = scrollToMessageId?.let { messageRowViews[it] }
+        if (jumpTarget != null) {
+            scrollToMessageView(jumpTarget)
+        } else {
+            scroll.post { if (priorScroll == null) scroll.fullScroll(View.FOCUS_DOWN) else scroll.scrollTo(0, priorScroll) }
+        }
     }
     private fun addMessageGroup(message: MessageItem): LinearLayout {
         val column = LinearLayout(act).apply { orientation = VERTICAL }
@@ -1368,19 +1969,57 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
     private fun appendMessage(group: LinearLayout, message: MessageItem) {
         val invite = if (message.type == "system") parseInvite(message.content) else null
         if (invite != null) {
-            group.addView(buildInviteCard(message, invite), LayoutParams(-1, -2).apply { topMargin = act.dp(6); bottomMargin = act.dp(4) })
+            val card = buildInviteCard(message, invite)
+            messageRowViews[message.id] = card
+            group.addView(card, LayoutParams(-1, -2).apply { topMargin = act.dp(6); bottomMargin = act.dp(4) })
             return
         }
+        val uid = currentUserIdProvider()
+        val canLongPress = ChatMessagePermissions.hasAnyLongPressAction(ch, message, uid)
+        val messageRow = LinearLayout(act).apply {
+            orientation = VERTICAL
+            setPadding(act.dp(4), act.dp(2), act.dp(4), act.dp(2))
+            if (highlightedMessageId == message.id) {
+                background = act.box(0x387C6CF6, 10, C_ACCENT)
+            }
+            if (canLongPress) {
+                isLongClickable = true
+                setOnLongClickListener {
+                    openMessageActionSheet(message)
+                    true
+                }
+            }
+        }
+        messageRowViews[message.id] = messageRow
+
+        if (message.replyTo != null || !message.replyToId.isNullOrBlank()) {
+            messageRow.addView(
+                buildReplyQuoteHeader(message),
+                LayoutParams(-1, -2).apply { topMargin = act.dp(2); bottomMargin = act.dp(4) },
+            )
+        }
+
         val text = when {
             !message.content.isNullOrBlank() -> message.content
             message.attachments.isEmpty() -> act.getString(R.string.chat_no_content)
             else -> ""
         }
-        if (text.isNotEmpty()) group.addView(act.label(text, 17f, C_TEXT).apply {
-            setPadding(0, act.dp(3), 0, act.dp(3))
-            configureMessageLinks(this)
-        })
-        if (message.edited) group.addView(act.label(act.getString(R.string.chat_edited), 11f, C_MUTED))
+        if (text.isNotEmpty()) {
+            messageRow.addView(act.label(text, 17f, C_TEXT).apply {
+                setPadding(0, act.dp(3), 0, act.dp(3))
+                configureMessageLinks(this)
+                if (canLongPress) {
+                    isLongClickable = true
+                    setOnLongClickListener {
+                        openMessageActionSheet(message)
+                        true
+                    }
+                }
+            })
+        }
+        if (message.edited) {
+            messageRow.addView(act.label(act.getString(R.string.chat_edited), 11f, C_MUTED))
+        }
         val auth = token
         val channelOrigin = ch?.origin
         val expectedChannelId = ch?.id
@@ -1398,7 +2037,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                 trustedSessionOrigin = BuildConfig.BASE_URL,
             ).isNotEmpty()
             if (supportsInlineImage) {
-                group.addView(
+                messageRow.addView(
                     buildImageAttachmentView(
                         file = file,
                         auth = auth,
@@ -1406,22 +2045,169 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                         downloadOrigin = downloadOrigin,
                         expectedChannelId = expectedChannelId,
                         expectedGen = expectedGen,
+                        onLongPress = if (canLongPress) { { openMessageActionSheet(message) } } else null,
                     ),
                     LayoutParams(-2, -2).apply { topMargin = act.dp(6) },
                 )
             } else {
-                group.addView(
-                    buildNormalAttachmentButton(file, auth, downloadOrigin),
+                messageRow.addView(
+                    buildNormalAttachmentButton(
+                        file = file,
+                        auth = auth,
+                        downloadOrigin = downloadOrigin,
+                        onLongPress = if (canLongPress) { { openMessageActionSheet(message) } } else null,
+                    ),
                     LayoutParams(-2, -2).apply { topMargin = act.dp(4) },
                 )
             }
         }
+
+        val reactionGroups = ChatReactionReducer.groupReactions(
+            reactions = message.reactions,
+            currentUserId = uid,
+            unknownLabel = act.getString(R.string.common_unknown),
+        )
+        if (reactionGroups.isNotEmpty()) {
+            messageRow.addView(
+                buildReactionsBar(message, reactionGroups),
+                LayoutParams(-1, -2).apply { topMargin = act.dp(6); bottomMargin = act.dp(2) },
+            )
+        }
+
+        group.addView(messageRow, LayoutParams(-1, -2))
+    }
+
+    private fun buildReplyQuoteHeader(message: MessageItem): View {
+        val ref = message.replyTo
+        val quoteRow = LinearLayout(act).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = act.box(0xFF211F30.toInt(), 8, 0xFF36324C.toInt())
+            setPadding(act.dp(8), act.dp(5), act.dp(8), act.dp(5))
+        }
+        quoteRow.addView(
+            View(act).apply { background = act.box(C_LAVENDER, 2) },
+            LayoutParams(act.dp(2).coerceAtLeast(2), act.dp(18)).apply { marginEnd = act.dp(7) },
+        )
+        if (ref != null) {
+            val snippet = ChatMessageListReducer.replyPreviewSnippet(
+                content = ref.content,
+                hasAttachments = ref.hasAttachments,
+                attachmentFallback = act.getString(R.string.chat_reply_attachment_fallback),
+                emptyFallback = act.getString(R.string.chat_no_content),
+                maxLength = 75,
+            )
+            quoteRow.addView(
+                act.label("↩ ${ref.authorName}", 12f, C_LAVENDER, true).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                },
+                LayoutParams(-2, -2).apply { marginEnd = act.dp(6) },
+            )
+            quoteRow.addView(
+                act.label(snippet, 12f, C_MUTED).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                },
+                LayoutParams(0, -2, 1f),
+            )
+            quoteRow.isClickable = true
+            quoteRow.isFocusable = true
+            quoteRow.contentDescription = "${act.getString(R.string.chat_reply_jump_desc)}: ${ref.authorName} $snippet"
+            quoteRow.setOnClickListener { jumpToMessage(ref.id) }
+        } else {
+            quoteRow.addView(
+                act.label("↩ ${act.getString(R.string.chat_reply_deleted_original)}", 12f, C_MUTED).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                },
+                LayoutParams(0, -2, 1f),
+            )
+        }
+        return quoteRow
+    }
+
+    private fun buildReactionsBar(message: MessageItem, groups: List<ReactionGroup>): View {
+        val c = ch
+        val uid = currentUserIdProvider()
+        val canAdd = ChatMessagePermissions.canAddReaction(c, message)
+        val container = LinearLayout(act).apply {
+            orientation = VERTICAL
+        }
+        val pills = mutableListOf<View>()
+        groups.forEach { group ->
+            val toggleAction = ChatMessagePermissions.reactionToggleAction(c, message, group.emoji, uid)
+            val fill = if (group.reactedByMe) 0xFF302951.toInt() else C_SURF
+            val stroke = if (group.reactedByMe) C_ACCENT else C_BORDER
+            val countColor = if (group.reactedByMe) C_LAVENDER else C_TEXT
+            val pill = LinearLayout(act).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(0x30C4B5FD),
+                    act.box(fill, 999, stroke),
+                    act.box(Color.WHITE, 999),
+                )
+                setPadding(act.dp(9), act.dp(4), act.dp(9), act.dp(4))
+                isClickable = toggleAction != ReactionToggleAction.BLOCKED
+                isFocusable = true
+                isLongClickable = true
+                alpha = if (toggleAction == ReactionToggleAction.BLOCKED) 0.72f else 1f
+                contentDescription = act.getString(
+                    if (group.reactedByMe) R.string.chat_reaction_pill_mine_desc else R.string.chat_reaction_pill_desc,
+                    group.emoji,
+                    group.count,
+                )
+                addView(act.label(group.emoji, 14f, C_TEXT))
+                addView(
+                    act.label(group.count.toString(), 12.5f, countColor, true),
+                    LayoutParams(-2, -2).apply { marginStart = act.dp(5) },
+                )
+                if (toggleAction != ReactionToggleAction.BLOCKED) {
+                    setOnClickListener { toggleReaction(message, group.emoji) }
+                }
+                setOnLongClickListener {
+                    showReactorsDialog(group)
+                    true
+                }
+            }
+            pills.add(pill)
+        }
+        if (canAdd) {
+            val addPill = act.label("+", 14f, C_MUTED, true).apply {
+                gravity = Gravity.CENTER
+                background = RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(0x30C4B5FD),
+                    act.box(C_SURF, 999, C_BORDER),
+                    act.box(Color.WHITE, 999),
+                )
+                setPadding(act.dp(10), act.dp(4), act.dp(10), act.dp(4))
+                isClickable = true
+                isFocusable = true
+                contentDescription = act.getString(R.string.chat_reaction_add_btn_desc)
+                setOnClickListener { openReactionPicker(message) }
+            }
+            pills.add(addPill)
+        }
+        // Wrap pills across clean rows (up to 4 per row on compact phones)
+        pills.chunked(4).forEachIndexed { rowIdx, rowPills ->
+            val row = LinearLayout(act).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            rowPills.forEachIndexed { idx, pill ->
+                row.addView(pill, LayoutParams(-2, -2).apply { if (idx > 0) marginStart = act.dp(6) })
+            }
+            container.addView(row, LayoutParams(-1, -2).apply { if (rowIdx > 0) topMargin = act.dp(5) })
+        }
+        return container
     }
 
     private fun buildNormalAttachmentButton(
         file: ChatAttachment,
         auth: String?,
         downloadOrigin: String,
+        onLongPress: (() -> Unit)? = null,
     ): View = act.actionBtn(act.getString(R.string.chat_download_attachment, file.originalName), C_SURF) {
         enqueueChatAttachment(
             context = act,
@@ -1431,6 +2217,14 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
             authToken = auth,
             trustedOrigin = BuildConfig.BASE_URL,
         )
+    }.apply {
+        if (onLongPress != null) {
+            isLongClickable = true
+            setOnLongClickListener {
+                onLongPress()
+                true
+            }
+        }
     }
 
     private fun buildImageAttachmentView(
@@ -1440,6 +2234,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
         downloadOrigin: String,
         expectedChannelId: String?,
         expectedGen: Int,
+        onLongPress: (() -> Unit)? = null,
     ): View {
         val availableWidth = (resources.displayMetrics.widthPixels - act.dp(96)).coerceAtLeast(act.dp(140))
         val maxWidthPx = minOf(act.dp(240), availableWidth)
@@ -1513,6 +2308,13 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                     channelOrigin = channelOrigin,
                     downloadOrigin = downloadOrigin,
                 )
+            }
+            if (onLongPress != null) {
+                isLongClickable = true
+                setOnLongClickListener {
+                    onLongPress()
+                    true
+                }
             }
         }
 
@@ -1631,7 +2433,7 @@ internal class TextChatPane(private val act: AppCompatActivity, private val list
                     } else {
                         wrapper.removeAllViews()
                         wrapper.addView(
-                            buildNormalAttachmentButton(file, auth, downloadOrigin),
+                            buildNormalAttachmentButton(file, auth, downloadOrigin, onLongPress),
                             FrameLayout.LayoutParams(-2, -2),
                         )
                     }

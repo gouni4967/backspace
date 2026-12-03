@@ -84,7 +84,8 @@ object BackspaceApi {
         val displayName = user?.optString("displayName").orEmpty()
             .ifBlank { user?.optString("display_name").orEmpty() }
             .ifBlank { resolvedUser }
-        AuthSession(token = token, username = resolvedUser, displayName = displayName)
+        val userId = user?.optStr("id").orEmpty()
+        AuthSession(token = token, username = resolvedUser, displayName = displayName, userId = userId)
     }
 
     suspend fun getSpaces(token: String): List<SpaceItem> = withContext(Dispatchers.IO) {
@@ -220,15 +221,20 @@ object BackspaceApi {
         channelId: String,
         limit: Int = 50,
         dm: Boolean = false,
+        before: String? = null,
+        after: String? = null,
         channelOrigin: String? = null,
-    ): List<com.backspace.mobile.data.MessageItem> = withContext(Dispatchers.IO) {
-        val origin = TusAttachmentUploader.requireAuthorizedOrigin(channelOrigin, baseUrl)
-        val url = apiUrlForOrigin(origin, if (dm) "dm" else "channels", channelId, "messages")
-            .addQueryParameter("limit", limit.toString())
-            .build()
-        val arr = parseJsonArray(executeForBody(Request.Builder().url(url).header("Authorization", "Bearer $token").get().build()), "messages")
-        buildList { for (i in 0 until arr.length()) parseMessage(arr.optJSONObject(i) ?: continue)?.let { add(it) } }
-    }
+    ): List<com.backspace.mobile.data.MessageItem> = ChatParityProtocol.getMessages(
+        client = httpClient,
+        sessionBaseUrl = baseUrl,
+        token = token,
+        channelId = channelId,
+        limit = limit,
+        dm = dm,
+        before = before,
+        after = after,
+        channelOrigin = channelOrigin,
+    )
 
     suspend fun sendMessage(
         token: String,
@@ -236,17 +242,95 @@ object BackspaceApi {
         content: String,
         dm: Boolean = false,
         attachmentIds: List<String> = emptyList(),
+        replyToId: String? = null,
         channelOrigin: String? = null,
-    ): com.backspace.mobile.data.MessageItem = withContext(Dispatchers.IO) {
-        val origin = TusAttachmentUploader.requireAuthorizedOrigin(channelOrigin, baseUrl)
-        val body = TusAttachmentUploader.buildMessagePayloadJson(content, attachmentIds).toRequestBody(jsonMediaType)
-        val req = Request.Builder()
-            .url(apiUrlForOrigin(origin, if (dm) "dm" else "channels", channelId, "messages").build())
-            .header("Authorization", "Bearer $token")
-            .post(body)
-            .build()
-        parseMessage(JSONObject(executeForBody(req))) ?: throw IOException(AppStrings.get(R.string.api_message_invalid))
-    }
+    ): com.backspace.mobile.data.MessageItem = ChatParityProtocol.sendMessage(
+        client = httpClient,
+        sessionBaseUrl = baseUrl,
+        token = token,
+        channelId = channelId,
+        content = content,
+        dm = dm,
+        attachmentIds = attachmentIds,
+        replyToId = replyToId,
+        channelOrigin = channelOrigin,
+    )
+
+    suspend fun editMessage(
+        token: String,
+        messageId: String,
+        content: String,
+        dm: Boolean = false,
+        channelOrigin: String? = null,
+    ): com.backspace.mobile.data.MessageItem = ChatParityProtocol.editMessage(
+        client = httpClient,
+        sessionBaseUrl = baseUrl,
+        token = token,
+        messageId = messageId,
+        content = content,
+        dm = dm,
+        channelOrigin = channelOrigin,
+    )
+
+    suspend fun deleteMessage(
+        token: String,
+        messageId: String,
+        dm: Boolean = false,
+        channelOrigin: String? = null,
+    ): Unit = ChatParityProtocol.deleteMessage(
+        client = httpClient,
+        sessionBaseUrl = baseUrl,
+        token = token,
+        messageId = messageId,
+        dm = dm,
+        channelOrigin = channelOrigin,
+    )
+
+    suspend fun searchMessages(
+        token: String,
+        channelId: String,
+        query: String? = null,
+        from: String? = null,
+        has: String? = null,
+        before: String? = null,
+        after: String? = null,
+        offset: Int = 0,
+        limit: Int = 25,
+        dm: Boolean = false,
+        channelOrigin: String? = null,
+    ): com.backspace.mobile.data.MessageSearchPage = ChatParityProtocol.searchMessages(
+        client = httpClient,
+        sessionBaseUrl = baseUrl,
+        token = token,
+        channelId = channelId,
+        query = query,
+        from = from,
+        has = has,
+        before = before,
+        after = after,
+        offset = offset,
+        limit = limit,
+        dm = dm,
+        channelOrigin = channelOrigin,
+    )
+
+    suspend fun getMessagesAround(
+        token: String,
+        channelId: String,
+        messageId: String,
+        limit: Int = 50,
+        dm: Boolean = false,
+        channelOrigin: String? = null,
+    ): List<com.backspace.mobile.data.MessageItem> = ChatParityProtocol.getMessagesAround(
+        client = httpClient,
+        sessionBaseUrl = baseUrl,
+        token = token,
+        channelId = channelId,
+        messageId = messageId,
+        limit = limit,
+        dm = dm,
+        channelOrigin = channelOrigin,
+    )
 
     suspend fun inspectPickedDocument(
         resolver: android.content.ContentResolver,
@@ -1445,40 +1529,5 @@ object BackspaceApi {
     )
 
     private fun apiUrl(vararg segs: String) = baseUrl.toHttpUrl().newBuilder().addPathSegment("api").apply { segs.forEach { addPathSegment(it) } }
-    private fun apiUrlForOrigin(origin: okhttp3.HttpUrl, vararg segs: String) =
-        origin.newBuilder().encodedPath("/").query(null).fragment(null).addPathSegment("api").apply { segs.forEach { addPathSegment(it) } }
-    private fun parseMessage(o: JSONObject): com.backspace.mobile.data.MessageItem? {
-        val id = o.optStr("id") ?: return null; val u = o.optJSONObject("user")
-        val author = u?.optStr("displayName") ?: u?.optStr("username") ?: AppStrings.get(R.string.common_unknown)
-        val atts = o.optJSONArray("attachments")
-        val attachments = (0 until (atts?.length() ?: 0)).mapNotNull { index ->
-            val entry = atts?.optJSONObject(index) ?: return@mapNotNull null
-            val filename = entry.optStr("filename") ?: return@mapNotNull null
-            val width = if (!entry.has("width") || entry.isNull("width")) null else entry.optInt("width", -1).takeIf { it > 0 }
-            val height = if (!entry.has("height") || entry.isNull("height")) null else entry.optInt("height", -1).takeIf { it > 0 }
-            com.backspace.mobile.data.ChatAttachment(
-                filename = filename,
-                originalName = entry.optStr("originalName") ?: filename,
-                id = entry.optStr("id"),
-                size = entry.optLong("size", -1L),
-                mimetype = entry.optStr("mimetype"),
-                thumbnailFilename = entry.optStr("thumbnailFilename"),
-                width = width,
-                height = height,
-            )
-        }
-        return com.backspace.mobile.data.MessageItem(
-            id = id,
-            authorName = author,
-            content = o.optStr("content"),
-            type = o.optStr("type") ?: "user",
-            createdAt = o.optLong("createdAt", 0L),
-            edited = !o.isNull("editedAt") && o.optLong("editedAt", 0L) > 0L,
-            attachments = attachments,
-            authorId = o.optStr("userId") ?: u?.optStr("id"),
-            authorAvatar = u?.optStr("avatar"),
-            authorAvatarColor = com.backspace.mobile.AvatarPalette.normalize(u?.optStr("avatarColor")),
-        )
-    }
     private fun JSONObject.optStr(key: String): String? = if (!has(key) || isNull(key)) null else opt(key)?.toString()?.takeIf { it.isNotBlank() }
 }

@@ -193,6 +193,7 @@ class MainActivity : AppCompatActivity() {
         if (session != null) {
             maybeRequestNotificationPermission(autoOnly = true)
             session?.token?.let { PushManager.syncRegistration(applicationContext, it) }
+            ensureSelfUserId()
             loadSpaces()
             showFriendHome()
             consumePendingNotificationTarget()
@@ -397,6 +398,14 @@ class MainActivity : AppCompatActivity() {
                     AppSoundPlayer.play(this, AppSoundPlayer.SoundEffect.MESSAGE)
                 }
             } },
+            onChatRealtimeEvent = { ev -> runOnUiThread {
+                if (session == null || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@runOnUiThread
+                dmChat.receiveRealtimeEvent(ev)
+                chatPane?.receiveRealtimeEvent(ev)
+            } },
+            onSelfUserResolved = { uid -> runOnUiThread {
+                onSelfUserIdResolved(uid)
+            } },
             onRetry = { runOnUiThread {
                 if (session != null && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && dmRetry?.isActive != true) {
                     dmRetry = lifecycleScope.launch {
@@ -406,6 +415,31 @@ class MainActivity : AppCompatActivity() {
                 }
             } },
         )
+    }
+
+    private fun currentSelfUserId(): String? =
+        session?.userId?.takeIf { it.isNotBlank() } ?: dmConnection.currentSelfUserId()
+
+    private fun onSelfUserIdResolved(userId: String) {
+        val clean = userId.trim().takeIf { it.isNotEmpty() } ?: return
+        val current = session ?: return
+        if (current.userId != clean) {
+            val updated = current.copy(userId = clean)
+            session = updated
+            sessionStore.save(updated)
+        }
+        chatPane?.onSelfUserResolved()
+        if (::dmChat.isInitialized) dmChat.onSelfUserResolved()
+    }
+
+    private fun ensureSelfUserId() {
+        val current = session ?: return
+        if (current.userId.isNotBlank()) return
+        lifecycleScope.launch {
+            val me = runCatching { BackspaceApi.getMe(current.token) }.getOrNull() ?: return@launch
+            if (session?.token != current.token) return@launch
+            if (me.id.isNotBlank()) onSelfUserIdResolved(me.id)
+        }
     }
 
     private fun restartDmConnection() { session?.token?.let(dmConnection::start) }
@@ -875,7 +909,16 @@ class MainActivity : AppCompatActivity() {
             val overlay = chatPane?.visibility == View.VISIBLE || (::dmChat.isInitialized && dmChat.visibility == View.VISIBLE) || (::settingsPane.isInitialized && settingsPane.visibility == View.VISIBLE)
             navigationLayer.visibility = if (overlay) View.GONE else View.VISIBLE
         }
-        val chat = TextChatPane(this, channelPane, ::loadSpaces, ::updateNavigation, onEnsureNotificationPermission = { maybeRequestNotificationPermission(autoOnly = false) }).also { chatPane = it }
+        val chat = TextChatPane(
+            act = this,
+            listPane = channelPane,
+            onSpaceJoined = ::loadSpaces,
+            onNavigationChanged = ::updateNavigation,
+            onEnsureNotificationPermission = { maybeRequestNotificationPermission(autoOnly = false) },
+            currentUserIdProvider = ::currentSelfUserId,
+            onSendReactionAdd = { msgId, emoji -> dmConnection.sendReactionAdd(msgId, emoji) },
+            onSendReactionRemove = { msgId, emoji -> dmConnection.sendReactionRemove(msgId, emoji) },
+        ).also { chatPane = it }
         body.addView(rail, LinearLayout.LayoutParams(dp(64), MATCH).apply { marginEnd = dp(10) })
         val pane = android.widget.FrameLayout(this)
         channelNavigation = LinearLayout(this).apply {
@@ -888,7 +931,16 @@ class MainActivity : AppCompatActivity() {
         pane.addView(channelNavigation, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         pane.addView(friendHome, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         renderSpaces()
-        dmChat = TextChatPane(this, friendHome, ::loadSpaces, ::updateNavigation, onEnsureNotificationPermission = { maybeRequestNotificationPermission(autoOnly = false) })
+        dmChat = TextChatPane(
+            act = this,
+            listPane = friendHome,
+            onSpaceJoined = ::loadSpaces,
+            onNavigationChanged = ::updateNavigation,
+            onEnsureNotificationPermission = { maybeRequestNotificationPermission(autoOnly = false) },
+            currentUserIdProvider = ::currentSelfUserId,
+            onSendReactionAdd = { msgId, emoji -> dmConnection.sendReactionAdd(msgId, emoji) },
+            onSendReactionRemove = { msgId, emoji -> dmConnection.sendReactionRemove(msgId, emoji) },
+        )
         body.addView(pane, LinearLayout.LayoutParams(0, MATCH, 1f))
         val content = android.widget.FrameLayout(this)
         navigationLayer.addView(body, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
@@ -1010,6 +1062,7 @@ class MainActivity : AppCompatActivity() {
                     renderAuthMode()
                     maybeRequestNotificationPermission(autoOnly = true)
                     PushManager.syncRegistration(applicationContext, auth.token)
+                    ensureSelfUserId()
                     loadSpaces()
                     session?.token?.let(dmConnection::start)
                     showFriendHome()
@@ -1620,13 +1673,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applySessionUpdate(updated: AuthSession) {
-        val tokenChanged = session?.token != updated.token
-        session = updated; sessionStore.save(updated); userTitleText.text = updated.displayName
+        val merged = if (updated.userId.isBlank()) updated.copy(userId = session?.userId.orEmpty()) else updated
+        val tokenChanged = session?.token != merged.token
+        session = merged; sessionStore.save(merged); userTitleText.text = merged.displayName
         if (tokenChanged) {
-            chatPane?.onSessionTokenChanged(updated.token)
-            if (::dmChat.isInitialized) dmChat.onSessionTokenChanged(updated.token)
+            chatPane?.onSessionTokenChanged(merged.token)
+            if (::dmChat.isInitialized) dmChat.onSessionTokenChanged(merged.token)
             restartDmConnection()
-            PushManager.syncRegistration(applicationContext, updated.token, force = true)
+            PushManager.syncRegistration(applicationContext, merged.token, force = true)
         }
     }
     private fun logout() {

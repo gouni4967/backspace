@@ -9,7 +9,8 @@ class SessionStore(context: Context) {
         val token = prefs.getString(KEY_TOKEN, null)?.takeIf { it.isNotBlank() } ?: return null
         val username = prefs.getString(KEY_USERNAME, "").orEmpty()
         val displayName = prefs.getString(KEY_DISPLAY_NAME, username).orEmpty().ifBlank { username }
-        return AuthSession(token = token, username = username, displayName = displayName)
+        val userId = prefs.getString(KEY_USER_ID, "").orEmpty()
+        return AuthSession(token = token, username = username, displayName = displayName, userId = userId)
     }
 
     fun save(session: AuthSession) {
@@ -17,6 +18,7 @@ class SessionStore(context: Context) {
             .putString(KEY_TOKEN, session.token)
             .putString(KEY_USERNAME, session.username)
             .putString(KEY_DISPLAY_NAME, session.displayName)
+            .putString(KEY_USER_ID, session.userId)
             .apply()
     }
 
@@ -28,5 +30,6 @@ class SessionStore(context: Context) {
         const val KEY_TOKEN = "token"
         const val KEY_USERNAME = "username"
         const val KEY_DISPLAY_NAME = "display_name"
+        const val KEY_USER_ID = "user_id"
     }
 }
