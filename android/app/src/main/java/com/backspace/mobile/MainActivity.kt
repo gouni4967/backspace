@@ -57,6 +57,7 @@ class MainActivity : AppCompatActivity() {
     private var session: AuthSession? = null
     private var spaces: List<SpaceItem> = emptyList()
     private var selectedSpaceId: String? = null
+    private lateinit var spaceManageButton: android.widget.Button
     private var categories: List<com.backspace.mobile.data.CategoryItem> = emptyList(); private var channels: List<ChannelItem> = emptyList()
     private var channelsLoading = false; private var channelsError: String? = null; private var spacesReqId = 0; private var detailReqId = 0; private var chatPane: TextChatPane? = null
     private var pendingJoinChannel: ChannelItem? = null
@@ -962,7 +963,7 @@ class MainActivity : AppCompatActivity() {
                 marginStart = dp(8)
             })
         }
-        val spaceManageButton = styledButton(getString(R.string.space_manage_title), COLOR_SURFACE) {
+        spaceManageButton = styledButton(getString(R.string.space_manage_title), COLOR_SURFACE) {
             val auth = session ?: return@styledButton
             val id = selectedSpaceId ?: return@styledButton
             SpaceManagementDialog(this, auth, id,
@@ -971,6 +972,7 @@ class MainActivity : AppCompatActivity() {
                 onInvite = ::shareSpaceInvite,
             ).open()
         }
+        spaceManageButton.visibility = View.GONE
         val channelsScroll = ScrollView(this)
         channelsList = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1338,12 +1340,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadVoiceChannels(spaceId: String) {
         val current = session ?: return; val reqId = ++detailReqId
+        spaceManageButton.visibility = View.GONE
         if (chatPane?.spaceId != null && chatPane?.spaceId != spaceId) chatPane?.close()
         channelsLoading = true; channelsError = null; statusBannerText.text = getString(R.string.nav_loading_channels); renderChannels()
         lifecycleScope.launch {
             runCatching { BackspaceApi.getSpaceDetail(current.token, spaceId) }
                 .onSuccess { detail ->
                     if (reqId != detailReqId || selectedSpaceId != spaceId || session?.token != current.token) return@onSuccess
+                    spaceManageButton.visibility = if (detail.isAdministrator) View.VISIBLE else View.GONE
                     channelsLoading = false; channelsError = null; categories = detail.categories; channels = detail.channels; renderChannels()
                     if (detail.members.isNotEmpty()) {
                         spaceMemberNamesBySpace[spaceId] = detail.members.associate { it.userId to it.name }
