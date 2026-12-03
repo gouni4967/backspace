@@ -10,7 +10,6 @@ import com.backspace.mobile.data.AuthSession
 import com.backspace.mobile.net.BackspaceApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import org.json.JSONArray
 import org.json.JSONObject
 
 internal class SpaceManagementDialog(
@@ -106,10 +105,54 @@ internal class SpaceManagementDialog(
             })
             detail.rows("roles").filterNot { it.optBoolean("isDefault") }.sortedByDescending { it.optInt("position") }.forEach { role ->
                 add(role.optString("name") to {
-                    editOptions(role, space + listOf("roles", role.getString("id")), { load(::roles) })
+                    val rolePath = space + listOf("roles", role.getString("id"))
+                    editOptions(role, rolePath, { load(::roles) }, extra = listOf(
+                        activity.getString(R.string.space_manage_role_permissions) to {
+                            editRolePermissions(detail, role, rolePath)
+                        },
+                    ))
                 })
             }
         })
+    }
+
+    private fun editRolePermissions(detail: JSONObject, role: JSONObject, path: List<String>) {
+        val current = role.optString("permissions").toBigIntegerOrNull()?.takeIf { it.signum() >= 0 } ?: return
+        val allowed = listOf(
+            0 to R.string.space_perm_admin,
+            1 to R.string.space_perm_view,
+            2 to R.string.space_manage_channels,
+            3 to R.string.space_manage_roles,
+            5 to R.string.nav_invite,
+            6 to R.string.space_manage_kick,
+            10 to R.string.space_perm_send,
+            11 to R.string.space_perm_messages,
+            12 to R.string.space_perm_files,
+            13 to R.string.space_perm_history,
+            14 to R.string.space_perm_reactions,
+            20 to R.string.space_perm_connect,
+            21 to R.string.space_perm_speak,
+            25 to R.string.space_perm_stream,
+        ).filter { (bit, _) -> can(detail, bit) }
+        var permissions = current
+        AlertDialog.Builder(activity).setTitle(R.string.space_manage_role_permissions)
+            .setMultiChoiceItems(
+                allowed.map { activity.getString(it.second) }.toTypedArray(),
+                allowed.map { current.testBit(it.first) }.toBooleanArray(),
+            ) { _, index, checked ->
+                val bit = allowed[index].first
+                permissions = if (checked) permissions.setBit(bit) else permissions.clearBit(bit)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                if (permissions != current && isCurrent()) {
+                    val payload = JSONObject().put("permissions", permissions.toString())
+                    role.optString("permissionsVersion").takeIf { it.isNotBlank() }?.let {
+                        payload.put("permissionsVersion", it)
+                    }
+                    mutate("PATCH", path, payload) { load(::roles) }
+                }
+            }.show()
     }
 
     private fun members(detail: JSONObject) {
