@@ -25,6 +25,8 @@ import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.backspace.mobile.data.AppSettingsStore
 import com.backspace.mobile.voice.DeviceAudioShareSupport
 import com.backspace.mobile.voice.LocalScreenShareAudioPhase
@@ -56,19 +58,33 @@ internal class ActiveVoicePane(
     private val onToggleScreenShareAudio: (Boolean) -> Unit = {},
     private val onToggleCamera: () -> Unit = {},
     private val onSetScreenShareWatch: (Long, String, Boolean) -> Unit = { _, _, _ -> },
+    private val onFullscreenChanged: (Boolean) -> Unit = {},
 ) : LinearLayout(act) {
 
     private val backCb = object : OnBackPressedCallback(false) {
-        override fun handleOnBackPressed() = close()
+        override fun handleOnBackPressed() {
+            if (isFullscreen) {
+                exitFullscreen()
+            } else {
+                close()
+            }
+        }
     }
 
     private var renderedSessionId: Long = 0L
+    private var currentVoicePhase: VoicePhase = VoicePhase.IDLE
     private var inPipMode: Boolean = false
+    private var fullscreenShareKey: String? = null
+    private var hasStatusBanner: Boolean = false
+    private var hasParticipantsHeader: Boolean = false
     private var currentScreenShares: List<VoiceScreenShareTile> = emptyList()
     private var currentLocalScreenShare: LocalScreenShareState = LocalScreenShareState()
     private val screenShareHolders = LinkedHashMap<String, ScreenShareTileHolder>()
     private var activeMicDialog: MicVolumeDialogHolder? = null
     private var screenShareConfirmDialog: Dialog? = null
+
+    val isFullscreen: Boolean
+        get() = fullscreenShareKey != null && !inPipMode
 
     private val titleView = label(20f, COLOR_TEXT, bold = true).apply {
         maxLines = 1
@@ -108,8 +124,41 @@ internal class ActiveVoicePane(
         addView(pipVoiceSub, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4) })
     }
     private lateinit var topBar: LinearLayout
+    private lateinit var contentStage: FrameLayout
     private lateinit var scroll: ScrollView
     private lateinit var dock: LinearLayout
+    private val fullscreenTitleView = label(13f, COLOR_TEXT, bold = true).apply {
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        setPadding(dp(12), dp(7), dp(12), dp(7))
+        background = rect(COLOR_FS_PILL_BG, COLOR_FS_PILL_STROKE, 12)
+    }
+    private val fullscreenExitBtn = label(12.5f, Color.WHITE, bold = true).apply {
+        text = act.getString(R.string.active_voice_exit_fullscreen)
+        contentDescription = act.getString(R.string.active_voice_exit_fullscreen_desc)
+        gravity = Gravity.CENTER
+        minHeight = dp(40)
+        maxLines = 1
+        setPadding(dp(14), dp(8), dp(14), dp(8))
+        background = rect(COLOR_FS_EXIT_BG, COLOR_ACCENT, 12)
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { exitFullscreen() }
+    }
+    private val fullscreenOverlayBar = LinearLayout(act).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(14), dp(12), dp(14), dp(10))
+        visibility = GONE
+        val titleWrap = FrameLayout(act).apply {
+            addView(
+                fullscreenTitleView,
+                FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, Gravity.START or Gravity.CENTER_VERTICAL),
+            )
+        }
+        addView(titleWrap, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(10) })
+        addView(fullscreenExitBtn, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+    }
     private val statusBanner = label(12f, COLOR_MUTED).apply {
         setPadding(dp(12), dp(9), dp(12), dp(9))
         visibility = GONE
@@ -261,6 +310,20 @@ internal class ActiveVoicePane(
             isFillViewport = true
             addView(scrollContent, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
+        ViewCompat.setOnApplyWindowInsetsListener(fullscreenOverlayBar) { v, insets ->
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            v.setPadding(
+                dp(14) + cutout.left,
+                dp(12) + cutout.top,
+                dp(14) + cutout.right,
+                dp(10),
+            )
+            insets
+        }
+        contentStage = FrameLayout(act).apply {
+            addView(scroll, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(fullscreenOverlayBar, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.TOP))
+        }
 
         dock = LinearLayout(act).apply {
             orientation = HORIZONTAL
@@ -278,7 +341,7 @@ internal class ActiveVoicePane(
         addView(topBar, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(10) })
         addView(statusBanner, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
         addView(pipVoiceCard, LayoutParams(MATCH_PARENT, 0, 1f))
-        addView(scroll, LayoutParams(MATCH_PARENT, 0, 1f))
+        addView(contentStage, LayoutParams(MATCH_PARENT, 0, 1f))
         addView(dock, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
     }
 
@@ -286,25 +349,66 @@ internal class ActiveVoicePane(
         if (inPipMode == enabled) return
         inPipMode = enabled
         if (enabled) {
+            if (fullscreenShareKey != null) {
+                fullscreenShareKey = null
+                onFullscreenChanged(false)
+            }
             dismissMicDialog()
             dismissScreenShareConfirmDialog()
         }
-        applyPipLayout()
+        applyDisplayModeLayout()
+    }
+
+    private fun enterFullscreen(shareKey: String) {
+        if (inPipMode || visibility != VISIBLE) return
+        val resolvedKey = ScreenSharePolicy.resolveFullscreenShareKey(
+            activeFullscreenKey = shareKey,
+            phase = currentVoicePhase,
+            inPipMode = inPipMode,
+            tiles = currentScreenShares,
+        ) ?: return
+        if (!screenShareHolders.containsKey(resolvedKey)) return
+        val tile = currentScreenShares.firstOrNull { it.key == resolvedKey } ?: return
+        val changed = fullscreenShareKey != resolvedKey
+        fullscreenShareKey = resolvedKey
+        dismissMicDialog()
+        dismissScreenShareConfirmDialog()
+        updateFullscreenOverlay(tile)
+        applyDisplayModeLayout()
+        if (changed) {
+            onFullscreenChanged(true)
+        }
+    }
+
+    fun exitFullscreen() {
+        if (fullscreenShareKey == null) return
+        fullscreenShareKey = null
+        onFullscreenChanged(false)
+        if (!inPipMode) {
+            applyDisplayModeLayout()
+        }
+    }
+
+    private fun updateFullscreenOverlay(tile: VoiceScreenShareTile) {
+        fullscreenTitleView.text = act.getString(R.string.active_voice_user_share_title, tile.ownerName)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (inPipMode && h > 0 && h != oldh) {
-            post { if (inPipMode) applyPipLayout() }
+        if ((inPipMode || isFullscreen) && h > 0 && (w != oldw || h != oldh)) {
+            post { if (inPipMode || isFullscreen) applyDisplayModeLayout() }
         }
     }
 
-    private fun pipViewportHeight(): Int = height.takeIf { it > 0 } ?: dp(180)
+    private fun immersiveViewportHeight(): Int =
+        height.takeIf { it > 0 } ?: contentStage.height.takeIf { it > 0 } ?: dp(180)
 
-    private fun applyPipLayout() {
+    private fun applyDisplayModeLayout() {
         val hasShares = screenShareHolders.isNotEmpty()
+        val activeFullscreenKey = fullscreenShareKey?.takeIf { !inPipMode && screenShareHolders.containsKey(it) }
         if (inPipMode) {
             setPadding(0, 0, 0, 0)
+            setBackgroundColor(COLOR_BG)
             topBar.visibility = GONE
             statusBanner.visibility = GONE
             dock.visibility = GONE
@@ -313,42 +417,75 @@ internal class ActiveVoicePane(
             screenShareHeader.visibility = GONE
             participantsHeader.visibility = GONE
             tilesContainer.visibility = GONE
+            fullscreenOverlayBar.visibility = GONE
             scrollContent.setPadding(0, 0, 0, 0)
             val preferredIndex = ScreenSharePolicy.selectPipScreenShareIndex(currentScreenShares)
             val preferredKey = currentScreenShares.getOrNull(preferredIndex)?.key
             val hasWatchedShareHolder = preferredKey != null && screenShareHolders.containsKey(preferredKey)
             if (hasWatchedShareHolder) {
                 pipVoiceCard.visibility = GONE
+                contentStage.visibility = VISIBLE
                 scroll.visibility = VISIBLE
                 screenShareContainer.visibility = VISIBLE
                 screenShareHolders.entries.forEach { (key, holder) ->
                     val showThis = key == preferredKey
                     holder.root.visibility = if (showThis) VISIBLE else GONE
-                    holder.setPipMode(true)
+                    holder.setDisplayMode(pip = true, fullscreen = false)
                 }
+                scroll.scrollTo(0, 0)
             } else {
                 screenShareHolders.values.forEach { holder ->
                     holder.root.visibility = GONE
-                    holder.setPipMode(true)
+                    holder.setDisplayMode(pip = true, fullscreen = false)
                 }
                 screenShareContainer.visibility = GONE
                 scroll.visibility = GONE
+                contentStage.visibility = GONE
                 pipVoiceCard.visibility = VISIBLE
             }
+        } else if (activeFullscreenKey != null) {
+            setPadding(0, 0, 0, 0)
+            setBackgroundColor(COLOR_VIDEO_BG)
+            topBar.visibility = GONE
+            statusBanner.visibility = GONE
+            dock.visibility = GONE
+            pipVoiceCard.visibility = GONE
+            localShareCard.visibility = GONE
+            localShareNoticeBanner.visibility = GONE
+            screenShareHeader.visibility = GONE
+            participantsHeader.visibility = GONE
+            tilesContainer.visibility = GONE
+            contentStage.visibility = VISIBLE
+            scroll.visibility = VISIBLE
+            scrollContent.setPadding(0, 0, 0, 0)
+            screenShareContainer.visibility = VISIBLE
+            fullscreenOverlayBar.visibility = VISIBLE
+            currentScreenShares.firstOrNull { it.key == activeFullscreenKey }?.let(::updateFullscreenOverlay)
+            screenShareHolders.entries.forEach { (key, holder) ->
+                val showThis = key == activeFullscreenKey
+                holder.root.visibility = if (showThis) VISIBLE else GONE
+                holder.setDisplayMode(pip = false, fullscreen = showThis)
+            }
+            scroll.scrollTo(0, 0)
         } else {
             setPadding(dp(14), dp(12), dp(14), dp(14))
+            setBackgroundColor(COLOR_BG)
             topBar.visibility = VISIBLE
+            statusBanner.visibility = if (hasStatusBanner) VISIBLE else GONE
             dock.visibility = VISIBLE
             pipVoiceCard.visibility = GONE
+            fullscreenOverlayBar.visibility = GONE
+            contentStage.visibility = VISIBLE
             scroll.visibility = VISIBLE
             scrollContent.setPadding(0, dp(8), 0, dp(12))
+            participantsHeader.visibility = if (hasParticipantsHeader) VISIBLE else GONE
             tilesContainer.visibility = VISIBLE
             renderLocalScreenShareCard(currentLocalScreenShare)
             screenShareHeader.visibility = if (hasShares) VISIBLE else GONE
             screenShareContainer.visibility = if (hasShares) VISIBLE else GONE
             screenShareHolders.values.forEach { holder ->
                 holder.root.visibility = VISIBLE
-                holder.setPipMode(false)
+                holder.setDisplayMode(pip = false, fullscreen = false)
             }
         }
     }
@@ -361,6 +498,7 @@ internal class ActiveVoicePane(
     }
 
     fun close() {
+        exitFullscreen()
         dismissMicDialog()
         dismissScreenShareConfirmDialog()
         releaseRenderers()
@@ -371,6 +509,7 @@ internal class ActiveVoicePane(
     }
 
     fun releaseRenderers() {
+        exitFullscreen()
         screenShareHolders.values.forEach { it.detachAndReleaseRenderer() }
         screenShareHolders.clear()
         currentScreenShares = emptyList()
@@ -401,8 +540,18 @@ internal class ActiveVoicePane(
         canOpenChat: Boolean,
         canEnterPip: Boolean = false,
     ) {
+        currentVoicePhase = state.phase
         currentLocalScreenShare = state.localScreenShare
         currentScreenShares = screenShares
+        val resolvedFullscreenKey = ScreenSharePolicy.resolveFullscreenShareKey(
+            activeFullscreenKey = fullscreenShareKey,
+            phase = state.phase,
+            inPipMode = inPipMode,
+            tiles = screenShares,
+        )
+        if (fullscreenShareKey != null && resolvedFullscreenKey == null) {
+            exitFullscreen()
+        }
         val resolvedTitle = state.channelName?.takeIf { it.isNotBlank() } ?: act.getString(R.string.voice_channel_default)
         titleView.text = resolvedTitle
         pipVoiceTitle.text = resolvedTitle
@@ -434,7 +583,8 @@ internal class ActiveVoicePane(
         }
 
         val bannerMsg = state.message?.takeIf { it.isNotBlank() }
-        if (bannerMsg != null && !inPipMode) {
+        hasStatusBanner = bannerMsg != null
+        if (bannerMsg != null && !inPipMode && !isFullscreen) {
             val isErr = state.phase == VoicePhase.ERROR
             statusBanner.text = bannerMsg
             statusBanner.setTextColor(if (isErr) COLOR_ERR_FG else COLOR_LAVENDER)
@@ -446,9 +596,14 @@ internal class ActiveVoicePane(
 
         renderLocalScreenShareCard(state.localScreenShare)
         syncScreenShareTiles(state.sessionId, screenShares)
+        val activeFullscreenKey = fullscreenShareKey
+        if (activeFullscreenKey != null && !screenShareHolders.containsKey(activeFullscreenKey)) {
+            exitFullscreen()
+        }
         val hasAnyShareSection = screenShares.isNotEmpty() || state.localScreenShare.isActive || state.localScreenShare.isStarting
+        hasParticipantsHeader = hasAnyShareSection && tiles.isNotEmpty()
         participantsHeader.text = act.getString(R.string.active_voice_participants_header, tiles.size)
-        participantsHeader.visibility = if (!inPipMode && hasAnyShareSection && tiles.isNotEmpty()) VISIBLE else GONE
+        participantsHeader.visibility = if (!inPipMode && !isFullscreen && hasParticipantsHeader) VISIBLE else GONE
 
         tilesContainer.removeAllViews()
         if (tiles.isEmpty()) {
@@ -583,11 +738,11 @@ internal class ActiveVoicePane(
             stroke = null,
             enabled = true,
         )
-        if (inPipMode) applyPipLayout()
+        if (inPipMode || isFullscreen) applyDisplayModeLayout()
     }
 
     private fun renderLocalScreenShareCard(localShare: LocalScreenShareState) {
-        if (inPipMode) {
+        if (inPipMode || isFullscreen) {
             localShareCard.visibility = GONE
             localShareNoticeBanner.visibility = GONE
             return
@@ -925,7 +1080,7 @@ internal class ActiveVoicePane(
         }
 
         screenShareHeader.text = act.getString(R.string.active_voice_screen_share_header, screenShares.size)
-        screenShareHeader.visibility = if (inPipMode) GONE else VISIBLE
+        screenShareHeader.visibility = if (inPipMode || isFullscreen) GONE else VISIBLE
         screenShareContainer.visibility = if (inPipMode) GONE else VISIBLE
 
         screenShares.forEachIndexed { index, tile ->
@@ -975,6 +1130,7 @@ internal class ActiveVoicePane(
         }
         private val expandBtn = label(11f, COLOR_LAVENDER, bold = true).apply {
             text = act.getString(R.string.active_voice_expand)
+            maxLines = 1
             setPadding(dp(10), dp(5), dp(10), dp(5))
             background = rect(COLOR_SURFACE, COLOR_STROKE, 10)
             isClickable = true
@@ -983,6 +1139,16 @@ internal class ActiveVoicePane(
                 expanded = !expanded
                 applyViewportHeight()
             }
+        }
+        private val fullscreenBtn = label(11f, COLOR_LAVENDER, bold = true).apply {
+            text = act.getString(R.string.active_voice_fullscreen)
+            maxLines = 1
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = rect(COLOR_SURFACE, COLOR_STROKE, 10)
+            isClickable = true
+            isFocusable = true
+            visibility = GONE
+            setOnClickListener { enterFullscreen(currentTileKey) }
         }
         private val statusOverlay = label(13f, COLOR_MUTED, bold = true).apply {
             gravity = Gravity.CENTER
@@ -1133,6 +1299,7 @@ internal class ActiveVoicePane(
             addView(badgeView, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginEnd = dp(8) })
             addView(titleView, LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
             addView(expandBtn, LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            addView(fullscreenBtn, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(6) })
         }
         private var tileHasAudio = false
 
@@ -1147,9 +1314,17 @@ internal class ActiveVoicePane(
             addView(audioUnavailableView, LayoutParams(MATCH_PARENT, WRAP_CONTENT))
         }
 
-        fun setPipMode(pip: Boolean) {
-            headerView.visibility = if (pip) GONE else VISIBLE
-            if (pip) {
+        fun setDisplayMode(pip: Boolean, fullscreen: Boolean) {
+            val immersive = pip || fullscreen
+            headerView.visibility = if (immersive) GONE else VISIBLE
+            (root.layoutParams as? LayoutParams)?.let { rlp ->
+                val nextMargin = if (immersive) 0 else dp(12)
+                if (rlp.bottomMargin != nextMargin) {
+                    rlp.bottomMargin = nextMargin
+                    root.layoutParams = rlp
+                }
+            }
+            if (immersive) {
                 root.setPadding(0, 0, 0, 0)
                 root.setBackgroundColor(COLOR_VIDEO_BG)
                 notWatchingOverlay.visibility = GONE
@@ -1158,9 +1333,12 @@ internal class ActiveVoicePane(
                 audioUnavailableView.visibility = GONE
                 videoBox.minimumHeight = 0
                 val lp = videoBox.layoutParams as LayoutParams
-                lp.height = pipViewportHeight()
-                lp.bottomMargin = 0
-                videoBox.layoutParams = lp
+                val targetHeight = immersiveViewportHeight()
+                if (lp.height != targetHeight || lp.bottomMargin != 0) {
+                    lp.height = targetHeight
+                    lp.bottomMargin = 0
+                    videoBox.layoutParams = lp
+                }
             } else {
                 root.setPadding(dp(12), dp(12), dp(12), dp(12))
                 root.background = rect(
@@ -1185,6 +1363,7 @@ internal class ActiveVoicePane(
             tileHasVideo = tile.videoTrackSid != null
             tileHasAudio = tile.hasAudioTrack
             isVideoLive = tile.videoState == ScreenShareVideoState.LIVE
+            val immersive = inPipMode || fullscreenShareKey == tile.key
 
             val shareTitle = act.getString(
                 if (tile.isCamera) R.string.voice_user_camera else R.string.active_voice_user_share_title, tile.ownerName,
@@ -1193,8 +1372,9 @@ internal class ActiveVoicePane(
             root.contentDescription = shareTitle
             watchBtn.contentDescription = act.getString(R.string.active_voice_watch_share_desc, tile.ownerName)
             stopWatchingBtn.contentDescription = act.getString(R.string.active_voice_stop_watching_share_desc, tile.ownerName)
+            fullscreenBtn.contentDescription = act.getString(R.string.active_voice_fullscreen_desc, tile.ownerName)
 
-            if (!inPipMode) {
+            if (!immersive) {
                 root.background = rect(
                     fill = COLOR_CARD,
                     stroke = if (tile.isWatching && tile.videoState == ScreenShareVideoState.LIVE) COLOR_ACCENT else COLOR_STROKE,
@@ -1234,6 +1414,7 @@ internal class ActiveVoicePane(
                 expanded = false
                 expandBtn.text = act.getString(R.string.active_voice_expand)
                 expandBtn.visibility = GONE
+                fullscreenBtn.visibility = GONE
                 detachAndReleaseRenderer()
                 renderFailed = false
                 statusOverlay.visibility = GONE
@@ -1242,11 +1423,11 @@ internal class ActiveVoicePane(
                         if (tile.hasAudioTrack) R.string.voice_service_share_not_watching_with_audio
                         else R.string.voice_service_share_not_watching,
                     )
-                notWatchingOverlay.visibility = if (inPipMode) GONE else VISIBLE
+                notWatchingOverlay.visibility = if (immersive) GONE else VISIBLE
                 stopWatchingBtn.visibility = GONE
                 audioSection.visibility = GONE
                 audioUnavailableView.visibility = GONE
-                if (!inPipMode) {
+                if (!immersive) {
                     applyNonPipViewportLayout()
                 }
                 return
@@ -1254,7 +1435,8 @@ internal class ActiveVoicePane(
 
             notWatchingOverlay.visibility = GONE
             expandBtn.visibility = if (tile.videoTrackSid != null) VISIBLE else GONE
-            stopWatchingBtn.visibility = if (inPipMode) GONE else VISIBLE
+            fullscreenBtn.visibility = if (ScreenSharePolicy.canFullscreenScreenShare(tile)) VISIBLE else GONE
+            stopWatchingBtn.visibility = if (immersive) GONE else VISIBLE
 
             val sid = tile.videoTrackSid
             val wantVideo = sessionId > 0L &&
@@ -1291,10 +1473,10 @@ internal class ActiveVoicePane(
 
             if (!tile.hasAudioTrack) {
                 audioSection.visibility = GONE
-                audioUnavailableView.visibility = if (inPipMode) GONE else VISIBLE
+                audioUnavailableView.visibility = if (immersive) GONE else VISIBLE
             } else {
                 audioUnavailableView.visibility = GONE
-                audioSection.visibility = if (inPipMode) GONE else VISIBLE
+                audioSection.visibility = if (immersive) GONE else VISIBLE
                 audioPublisherMuteBadge.visibility = if (tile.audioMutedByPublisher) VISIBLE else GONE
                 if (!isDraggingSlider) {
                     currentVolumePercent = tile.audioVolumePercent
@@ -1307,7 +1489,7 @@ internal class ActiveVoicePane(
                 audioStatusView.text = tile.audioStatusMessage.orEmpty()
                 audioStatusView.visibility = if (tile.audioStatusMessage.isNullOrBlank()) GONE else VISIBLE
             }
-            if (!inPipMode) {
+            if (!immersive) {
                 applyNonPipViewportLayout()
             }
         }
@@ -1354,7 +1536,7 @@ internal class ActiveVoicePane(
 
         private fun applyViewportHeight() {
             expandBtn.text = act.getString(if (expanded) R.string.active_voice_collapse else R.string.active_voice_expand)
-            if (!inPipMode) {
+            if (!inPipMode && fullscreenShareKey != currentTileKey) {
                 applyNonPipViewportLayout()
             }
         }
@@ -1661,5 +1843,8 @@ internal class ActiveVoicePane(
         val COLOR_ERR_FG = Color.parseColor("#FDA4AF")
         val COLOR_TEXT = Color.parseColor("#EFEFEF")
         val COLOR_MUTED = Color.parseColor("#A0A0AA")
+        val COLOR_FS_PILL_BG = Color.parseColor("#B30B0B10")
+        val COLOR_FS_PILL_STROKE = Color.parseColor("#80343440")
+        val COLOR_FS_EXIT_BG = Color.parseColor("#D91A1A23")
     }
 }

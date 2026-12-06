@@ -441,6 +441,10 @@
     <string name="active_voice_share_standby">공유 중</string>
     <string name="active_voice_expand">확대</string>
     <string name="active_voice_collapse">축소</string>
+    <string name="active_voice_fullscreen">전체 화면</string>
+    <string name="active_voice_fullscreen_desc">%1$s 화면 공유 전체 화면으로 보기</string>
+    <string name="active_voice_exit_fullscreen">전체 화면 종료</string>
+    <string name="active_voice_exit_fullscreen_desc">화면 공유 전체 화면 종료</string>
     <string name="active_voice_publisher_muted">공유자 음소거</string>
     <string name="active_voice_share_audio">화면 공유 오디오</string>
     <string name="active_voice_share_audio_unavailable">공유 오디오 없음 (영상만 공유 중)</string>

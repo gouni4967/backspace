@@ -441,6 +441,10 @@
     <string name="active_voice_share_standby">Sharing</string>
     <string name="active_voice_expand">Expand</string>
     <string name="active_voice_collapse">Collapse</string>
+    <string name="active_voice_fullscreen">Fullscreen</string>
+    <string name="active_voice_fullscreen_desc">View %1$s\'s screen share in fullscreen</string>
+    <string name="active_voice_exit_fullscreen">Exit fullscreen</string>
+    <string name="active_voice_exit_fullscreen_desc">Exit fullscreen screen share</string>
     <string name="active_voice_publisher_muted">Muted by sharer</string>
     <string name="active_voice_share_audio">Screen Share Audio</string>
     <string name="active_voice_share_audio_unavailable">No shared audio (video only)</string>

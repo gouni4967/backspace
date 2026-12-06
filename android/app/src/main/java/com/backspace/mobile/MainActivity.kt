@@ -27,7 +27,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -72,6 +74,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var activeVoicePane: ActiveVoicePane
     private var activeVoiceChannel: ChannelItem? = null
     private var activeVoiceSpaceId: String? = null
+    private var isScreenShareFullscreen: Boolean = false
+    private var rootView: LinearLayout? = null
+    private var mainContentView: android.widget.FrameLayout? = null
 
     private lateinit var loginContainer: LinearLayout
     private lateinit var mainContainer: LinearLayout
@@ -264,9 +269,14 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(COLOR_BG)
             layoutParams = ViewGroup.LayoutParams(MATCH, MATCH)
         }
+        rootView = root
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
-            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            if (isScreenShareFullscreen && !isInPictureInPictureMode) {
+                v.setPadding(0, 0, 0, 0)
+            } else {
+                val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            }
             insets
         }
 
@@ -594,17 +604,57 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && isScreenShareFullscreen && !isInPictureInPictureMode) {
+            applySystemBarsVisibility(hide = true)
+        }
+    }
+
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        if (::mainContainer.isInitialized) {
-            val pad = if (isInPictureInPictureMode) 0 else dp(10)
-            mainContainer.setPadding(pad, pad, pad, pad)
-        }
         if (::activeVoicePane.isInitialized) {
             activeVoicePane.setPipMode(isInPictureInPictureMode)
         }
+        applyVoiceContainerChrome()
         renderVoiceBar()
         renderActiveVoice()
+    }
+
+    private fun setScreenShareFullscreen(enabled: Boolean) {
+        val target = enabled && !isInPictureInPictureMode
+        if (isScreenShareFullscreen == target) return
+        isScreenShareFullscreen = target
+        applyVoiceContainerChrome()
+        applySystemBarsVisibility(hide = target)
+    }
+
+    private fun applyVoiceContainerChrome() {
+        val edgeToEdge = isInPictureInPictureMode || isScreenShareFullscreen
+        if (::mainContainer.isInitialized) {
+            val pad = if (edgeToEdge) 0 else dp(10)
+            mainContainer.setPadding(pad, pad, pad, pad)
+        }
+        mainContentView?.let { content ->
+            val lp = content.layoutParams as? LinearLayout.LayoutParams ?: return@let
+            val nextTop = if (edgeToEdge) 0 else dp(6)
+            if (lp.topMargin != nextTop) {
+                lp.topMargin = nextTop
+                content.layoutParams = lp
+            }
+        }
+    }
+
+    private fun applySystemBarsVisibility(hide: Boolean) {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (hide) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+        rootView?.let { ViewCompat.requestApplyInsets(it) }
     }
 
     private fun supportsPip(): Boolean =
@@ -1110,7 +1160,7 @@ class MainActivity : AppCompatActivity() {
             onSendReactionRemove = { msgId, emoji -> dmConnection.sendReactionRemove(msgId, emoji) },
         )
         body.addView(pane, LinearLayout.LayoutParams(0, MATCH, 1f))
-        val content = android.widget.FrameLayout(this)
+        val content = android.widget.FrameLayout(this).also { mainContentView = it }
         navigationLayer.addView(body, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         header.elevation = dp(8).toFloat()
         navigationLayer.addView(header, android.widget.FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
@@ -1164,6 +1214,7 @@ class MainActivity : AppCompatActivity() {
             onSetScreenShareWatch = { sessionId, shareKey, watch ->
                 VoiceSessionService.setScreenShareWatch(sessionId, shareKey, watch)
             },
+            onFullscreenChanged = ::setScreenShareFullscreen,
         )
         content.addView(activeVoicePane, android.widget.FrameLayout.LayoutParams(MATCH, MATCH))
         container.addView(content, LinearLayout.LayoutParams(MATCH, 0, 1f).apply { topMargin = dp(6) })

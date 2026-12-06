@@ -954,6 +954,105 @@ class ScreenShareAndAudioTest {
     }
 
     @Test
+    fun fullscreenScreenSharePolicy_allowsOnlyWatchedNonCameraVideoAndExitsOnLossLeaveOrPip() {
+        val watchedShare = VoiceScreenShareTile(
+            key = "video:v1",
+            participantIdentity = "u1:alice",
+            userId = "u1",
+            volumeKey = "uid:u1",
+            ownerName = "Alice",
+            videoTrackSid = "v1",
+            audioTrackSid = "a1",
+            isWatching = true,
+            videoState = ScreenShareVideoState.LIVE,
+            isCamera = false,
+            hasAudioTrack = true,
+            audioSubscribed = true,
+        )
+        val secondShare = watchedShare.copy(
+            key = "video:v2",
+            participantIdentity = "u2:bob",
+            userId = "u2",
+            volumeKey = "uid:u2",
+            ownerName = "Bob",
+            videoTrackSid = "v2",
+            audioTrackSid = null,
+            hasAudioTrack = false,
+            audioSubscribed = false,
+        )
+        val unwatchedShare = watchedShare.copy(
+            key = "video:v3",
+            isWatching = false,
+            videoState = ScreenShareVideoState.NOT_WATCHING,
+        )
+        val watchedCamera = watchedShare.copy(
+            key = "camera:c1",
+            videoTrackSid = "c1",
+            audioTrackSid = null,
+            isCamera = true,
+            hasAudioTrack = false,
+            audioSubscribed = false,
+        )
+        val audioOnlyShare = watchedShare.copy(
+            key = "audio:a1",
+            videoTrackSid = null,
+            videoState = ScreenShareVideoState.UNSUPPORTED,
+        )
+        val unsupportedVideoShare = watchedShare.copy(
+            key = "video:v4",
+            videoTrackSid = "v4",
+            videoState = ScreenShareVideoState.UNSUPPORTED,
+        )
+        val pausedShare = watchedShare.copy(videoState = ScreenShareVideoState.PAUSED)
+
+        // Only watched non-camera shares with playable video can enter fullscreen
+        assertTrue(ScreenSharePolicy.canFullscreenScreenShare(watchedShare))
+        assertTrue(ScreenSharePolicy.canFullscreenScreenShare(pausedShare))
+        assertFalse(ScreenSharePolicy.canFullscreenScreenShare(watchedCamera))
+        assertFalse(ScreenSharePolicy.canFullscreenScreenShare(unwatchedShare))
+        assertFalse(ScreenSharePolicy.canFullscreenScreenShare(audioOnlyShare))
+        assertFalse(ScreenSharePolicy.canFullscreenScreenShare(unsupportedVideoShare))
+
+        val activeTiles = listOf(watchedCamera, unwatchedShare, watchedShare, secondShare)
+        assertEquals(
+            "video:v2",
+            ScreenSharePolicy.resolveFullscreenShareKey("video:v2", VoicePhase.CONNECTED, inPipMode = false, tiles = activeTiles),
+        )
+        assertEquals(
+            "video:v1",
+            ScreenSharePolicy.resolveFullscreenShareKey("video:v1", VoicePhase.RECONNECTING, inPipMode = false, tiles = activeTiles),
+        )
+        // Camera and unwatched shares cannot be resolved into fullscreen
+        assertNull(ScreenSharePolicy.resolveFullscreenShareKey("camera:c1", VoicePhase.CONNECTED, inPipMode = false, tiles = activeTiles))
+        assertNull(ScreenSharePolicy.resolveFullscreenShareKey("video:v3", VoicePhase.CONNECTED, inPipMode = false, tiles = activeTiles))
+        // Entering PiP exits fullscreen
+        assertNull(ScreenSharePolicy.resolveFullscreenShareKey("video:v1", VoicePhase.CONNECTED, inPipMode = true, tiles = activeTiles))
+        // Leaving or error exits fullscreen
+        assertNull(ScreenSharePolicy.resolveFullscreenShareKey("video:v1", VoicePhase.IDLE, inPipMode = false, tiles = activeTiles))
+        assertNull(ScreenSharePolicy.resolveFullscreenShareKey("video:v1", VoicePhase.ERROR, inPipMode = false, tiles = activeTiles))
+        assertNull(ScreenSharePolicy.resolveFullscreenShareKey("video:v1", VoicePhase.CONNECTING, inPipMode = false, tiles = activeTiles))
+        // Share loss exits fullscreen without switching to another remaining share
+        assertNull(ScreenSharePolicy.resolveFullscreenShareKey("video:v1", VoicePhase.CONNECTED, inPipMode = false, tiles = listOf(secondShare)))
+        // Stopping watch or losing video exits fullscreen
+        assertNull(
+            ScreenSharePolicy.resolveFullscreenShareKey(
+                "video:v1",
+                VoicePhase.CONNECTED,
+                inPipMode = false,
+                tiles = listOf(watchedShare.copy(isWatching = false, videoState = ScreenShareVideoState.NOT_WATCHING)),
+            ),
+        )
+        assertNull(
+            ScreenSharePolicy.resolveFullscreenShareKey(
+                "video:v1",
+                VoicePhase.CONNECTED,
+                inPipMode = false,
+                tiles = listOf(watchedShare.copy(videoState = ScreenShareVideoState.UNSUPPORTED)),
+            ),
+        )
+    }
+
+    @Test
     fun channelItem_streamSpeakConnectPermissions() {
         val connectOnly = ChannelItem(
             id = "vc1",

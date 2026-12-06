@@ -361,4 +361,24 @@ object ScreenSharePolicy {
 
     fun hasWatchedVideoScreenShare(tiles: List<VoiceScreenShareTile>): Boolean =
         tiles.any { it.isWatching && it.videoTrackSid != null }
+
+    fun canFullscreenScreenShare(tile: VoiceScreenShareTile): Boolean =
+        !tile.isCamera &&
+            tile.isWatching &&
+            !tile.videoTrackSid.isNullOrBlank() &&
+            tile.videoState != ScreenShareVideoState.NOT_WATCHING &&
+            tile.videoState != ScreenShareVideoState.UNSUPPORTED
+
+    fun resolveFullscreenShareKey(
+        activeFullscreenKey: String?,
+        phase: VoicePhase,
+        inPipMode: Boolean,
+        tiles: List<VoiceScreenShareTile>,
+    ): String? {
+        val key = activeFullscreenKey?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (inPipMode) return null
+        if (phase != VoicePhase.CONNECTED && phase != VoicePhase.RECONNECTING) return null
+        val match = tiles.firstOrNull { it.key == key } ?: return null
+        return if (canFullscreenScreenShare(match)) match.key else null
+    }
 }
