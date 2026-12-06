@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useFormatters } from '../../i18n/formatters';
 import { Avatar } from '../ui/Avatar';
 import { useVoiceStore } from '../../stores/voiceStore';
+import { useUIStore } from '../../stores/uiStore';
 import { useContextMenuStore, type ContextMenuItem } from '../../stores/contextMenuStore';
 import { getActiveRoom, setStreamSubscription } from '../../hooks/useLiveKit';
 import { stopScreenShare, changeScreenShare, effectiveScreenShareConfig } from '../../utils/screenShare';
@@ -37,6 +38,42 @@ const STREAM_HEALTH_KEYS = {
 function finitePositiveRounded(value: number | undefined): number | null {
   if (value === undefined || !Number.isFinite(value) || value <= 0) return null;
   return Math.round(value);
+}
+
+type FullscreenCapableElement = HTMLElement & {
+  webkitRequestFullscreen?: () => Promise<void> | void;
+};
+
+type FullscreenCapableDocument = Document & {
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => Promise<void> | void;
+  webkitFullscreenEnabled?: boolean;
+};
+
+function getFullscreenElement(): Element | null {
+  if (typeof document === 'undefined') return null;
+  const d = document as FullscreenCapableDocument;
+  return document.fullscreenElement ?? d.webkitFullscreenElement ?? null;
+}
+
+function isFullscreenSupported(): boolean {
+  if (typeof document === 'undefined') return false;
+  const d = document as FullscreenCapableDocument;
+  return d.fullscreenEnabled !== false || d.webkitFullscreenEnabled === true;
+}
+
+async function exitDocumentFullscreen(): Promise<void> {
+  if (typeof document === 'undefined') return;
+  const d = document as FullscreenCapableDocument;
+  try {
+    if (typeof document.exitFullscreen === 'function') {
+      await document.exitFullscreen();
+    } else if (typeof d.webkitExitFullscreen === 'function') {
+      await Promise.resolve(d.webkitExitFullscreen());
+    }
+  } catch {
+    // Best-effort exit when the browser has already left fullscreen.
+  }
 }
 
 /** Wrapper component for stream quality settings — needs its own state + close guard. */
@@ -203,9 +240,12 @@ function handleViewerWatchToggle(sharer: StreamWatchTarget, watching: boolean): 
 
 export function StreamTile({ tile, large, stats }: StreamTileProps) {
   const { t } = useTranslation(['voice', 'common']);
+  const tileRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
 
   const watchingStreams = useVoiceStore((s) => s.watchingStreams);
+  const isMobile = useUIStore((s) => s.isMobile);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   const { participant } = tile;
   const isLocal = participant.isLocal;
@@ -220,6 +260,8 @@ export function StreamTile({ tile, large, stats }: StreamTileProps) {
 
   const liveScreenTrack = tile.screenTrack?.readyState === 'live' ? tile.screenTrack : null;
   const liveLkScreenTrack = liveScreenTrack ? tile.lkScreenTrack : null;
+  const hasVideo = liveScreenTrack !== null;
+  const canFullscreen = !isLocal && !isMobile && hasVideo && isWatching && isFullscreenSupported();
 
   // Quality badge state: the raw dimensions, rendered through the catalog so a language switch relabels them.
   const [qualityBadge, setQualityBadge] = useState<{ height: number; fps: number | null } | null>(null);
@@ -415,13 +457,100 @@ export function StreamTile({ tile, large, stats }: StreamTileProps) {
     handleViewerWatchToggle({ userId, identity: participant.identity }, true);
   }, [userId, participant.identity]);
 
-  const hasVideo = liveScreenTrack !== null;
+  const enterFullscreen = useCallback(async () => {
+    const el = tileRef.current as FullscreenCapableElement | null;
+    if (!el || !canFullscreen) return;
+    try {
+      if (typeof el.requestFullscreen === 'function') {
+        await el.requestFullscreen();
+      } else if (typeof el.webkitRequestFullscreen === 'function') {
+        await Promise.resolve(el.webkitRequestFullscreen());
+      }
+    } catch {
+      // Fullscreen request rejected or unavailable.
+    } finally {
+      setIsFullscreen(getFullscreenElement() === el);
+    }
+  }, [canFullscreen]);
+
+  const exitFullscreen = useCallback(async () => {
+    const el = tileRef.current;
+    if (!el || getFullscreenElement() !== el) {
+      setIsFullscreen(false);
+      return;
+    }
+    await exitDocumentFullscreen();
+    setIsFullscreen(getFullscreenElement() === el);
+  }, []);
+
+  const handleToggleFullscreen = useCallback(
+    (e: React.MouseEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      if (isFullscreen) {
+        void exitFullscreen();
+      } else {
+        void enterFullscreen();
+      }
+    },
+    [isFullscreen, enterFullscreen, exitFullscreen],
+  );
+
+  // Sync local fullscreen state with browser Fullscreen API transitions (including Esc).
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      const el = tileRef.current;
+      setIsFullscreen(Boolean(el && getFullscreenElement() === el));
+    };
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
+    };
+  }, []);
+
+  // Fallback Esc handler for environments where Escape reaches window keydown before native exit.
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        void exitFullscreen();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isFullscreen, exitFullscreen]);
+
+  // Exit fullscreen cleanly if the remote stream ends or is no longer watched while mounted.
+  useEffect(() => {
+    if (canFullscreen) return;
+    const el = tileRef.current;
+    if (el && getFullscreenElement() === el) {
+      void exitDocumentFullscreen();
+    }
+    setIsFullscreen(false);
+  }, [canFullscreen, isFullscreen]);
+
+  // Exit fullscreen cleanly if the tile unmounts (stream ended or call disconnected).
+  useEffect(() => {
+    const el = tileRef.current;
+    return () => {
+      if (el && getFullscreenElement() === el) {
+        void exitDocumentFullscreen();
+      }
+    };
+  }, []);
 
   return (
     <div
+      ref={tileRef}
       data-context-menu
-      className={`relative bg-surface-base rounded-xl overflow-hidden flex items-center justify-center group transition-all duration-200 ring-1 ring-white/[0.06] hover:ring-white/10 ${
-        'h-full w-full'
+      title={isFullscreen ? '' : undefined}
+      onClick={isFullscreen ? (e) => e.stopPropagation() : undefined}
+      className={`relative overflow-hidden flex items-center justify-center group transition-all duration-200 h-full w-full ${
+        isFullscreen
+          ? 'bg-black rounded-none ring-0 cursor-default'
+          : 'bg-surface-base rounded-xl ring-1 ring-white/[0.06] hover:ring-white/10'
       }`}
       onContextMenu={handleContextMenu}
     >
@@ -465,7 +594,7 @@ export function StreamTile({ tile, large, stats }: StreamTileProps) {
       {/* Stream status — in focus mode this is the visual peer of the Grid
           action: same top edge, height, radius, and surface treatment. */}
       {(healthWarning || (qualityBadge && hasVideo)) && (
-        <div className={`absolute top-2 left-20 ${large ? 'right-24' : 'right-2'} flex items-start justify-end gap-1.5 pointer-events-none`}>
+        <div className={`absolute top-2 left-20 ${large && !isFullscreen ? 'right-24' : 'right-2'} flex items-start justify-end gap-1.5 pointer-events-none`}>
           {healthWarning && (
             <div className={`${large ? 'h-7 rounded-lg' : 'rounded'} min-w-0 max-w-full px-2 bg-black/75 border border-status-idle/40 flex items-center text-[10px] leading-[15px] text-white/90 truncate`}>
               {t(STREAM_HEALTH_KEYS[healthWarning])}
@@ -483,28 +612,61 @@ export function StreamTile({ tile, large, stats }: StreamTileProps) {
       )}
 
       {/* Bottom overlay */}
-      {hasVideo && isWatching && <div data-testid="stream-tile-caption" className="absolute bottom-0 left-0 right-0 px-3 py-2 bg-gradient-to-t from-black/70 via-black/30 to-transparent">
-        <div className="flex items-center gap-1.5 min-w-0">
-          {/* Screen icon */}
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="currentColor"
-            className="text-white/70 flex-shrink-0"
-          >
-            <path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h7v2H8v2h8v-2h-2v-2h7c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z" />
-          </svg>
-          <span
-            className={`font-semibold text-white truncate ${large ? 'text-base' : 'text-[13px]'}`}
-          >
-            {displayName}
-          </span>
-          {isLocal && (
-            <span className="text-[10px] text-white/40 font-medium">{t('voice:badges.you')}</span>
-          )}
+      {hasVideo && isWatching && (
+        <div data-testid="stream-tile-caption" className="absolute bottom-0 left-0 right-0 px-3 py-2 bg-gradient-to-t from-black/70 via-black/30 to-transparent">
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              {/* Screen icon */}
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="currentColor"
+                className="text-white/70 flex-shrink-0"
+              >
+                <path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h7v2H8v2h8v-2h-2v-2h7c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z" />
+              </svg>
+              <span
+                className={`font-semibold text-white truncate ${large || isFullscreen ? 'text-base' : 'text-[13px]'}`}
+              >
+                {displayName}
+              </span>
+              {isLocal && (
+                <span className="text-[10px] text-white/40 font-medium">{t('voice:badges.you')}</span>
+              )}
+            </div>
+            {canFullscreen && (
+              <button
+                type="button"
+                data-testid="stream-tile-fullscreen-button"
+                onClick={handleToggleFullscreen}
+                aria-label={isFullscreen ? t('voice:controls.exitFullscreen') : t('voice:controls.fullscreen')}
+                title={isFullscreen ? t('voice:controls.exitFullscreen') : t('voice:controls.fullscreen')}
+                className={`flex-shrink-0 h-7 ${
+                  isFullscreen
+                    ? 'px-3 gap-1.5 bg-black/75 hover:bg-black/90 text-white'
+                    : 'w-7 bg-black/60 hover:bg-black/80 text-white/80 hover:text-white'
+                } rounded-lg flex items-center justify-center transition-colors`}
+              >
+                {isFullscreen ? (
+                  <>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z" />
+                    </svg>
+                    <span className="text-xs font-medium whitespace-nowrap">
+                      {t('voice:controls.exitFullscreen')}
+                    </span>
+                  </>
+                ) : (
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z" />
+                  </svg>
+                )}
+              </button>
+            )}
+          </div>
         </div>
-      </div>}
+      )}
     </div>
   );
 }
