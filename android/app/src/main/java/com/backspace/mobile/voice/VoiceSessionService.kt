@@ -69,9 +69,6 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import kotlin.math.abs
-import kotlin.math.sqrt
 
 class VoiceSessionService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -137,7 +134,8 @@ class VoiceSessionService : Service() {
     private val watchedCameras = HashSet<String>()
     private val cameraSubscriptions = HashMap<String, Boolean>()
 
-    private val micAudioCallback = object : AudioBufferCallback {
+    private fun micAudioCallback(suppressNoise: Boolean) = object : AudioBufferCallback {
+        private val processor = MicPcmProcessor(suppressNoise)
         private var lastMeterUpdateMs = 0L
 
         override fun onBuffer(
@@ -148,58 +146,17 @@ class VoiceSessionService : Service() {
             bytesRead: Int,
             captureTimeNs: Long,
         ): Long {
-            val gain = currentInputGain
-            val count = bytesRead.coerceIn(0, buffer.capacity())
-            if (count <= 0) return captureTimeNs
-            buffer.order(ByteOrder.nativeOrder()).position(0)
-            var sumSq = 0.0
-            var sampleCount = 0
-            val applyGain = abs(gain - 1f) > 0.005f
-            when (audioFormat) {
-                AudioFormat.ENCODING_PCM_16BIT,
-                AudioFormat.ENCODING_DEFAULT,
-                -> {
-                    val shorts = buffer.asShortBuffer()
-                    val n = (count / 2).coerceAtMost(shorts.capacity())
-                    for (i in 0 until n) {
-                        val raw = shorts[i].toInt()
-                        val scaled = if (applyGain) {
-                            (raw * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                        } else {
-                            raw
-                        }
-                        if (applyGain) shorts.put(i, scaled.toShort())
-                        val norm = scaled / 32768.0
-                        sumSq += norm * norm
-                    }
-                    sampleCount = n
-                }
-                AudioFormat.ENCODING_PCM_FLOAT -> {
-                    val floats = buffer.asFloatBuffer()
-                    val n = (count / 4).coerceAtMost(floats.capacity())
-                    for (i in 0 until n) {
-                        val raw = floats[i]
-                        val scaled = if (applyGain) (raw * gain).coerceIn(-1f, 1f) else raw
-                        if (applyGain) floats.put(i, scaled)
-                        sumSq += scaled.toDouble() * scaled.toDouble()
-                    }
-                    sampleCount = n
-                }
-                AudioFormat.ENCODING_PCM_8BIT -> {
-                    for (i in 0 until count) {
-                        val centered = (buffer[i].toInt() and 0xFF) - 128
-                        val scaled = if (applyGain) (centered * gain).toInt().coerceIn(-128, 127) else centered
-                        if (applyGain) buffer.put(i, (scaled + 128).toByte())
-                        val norm = scaled / 128.0
-                        sumSq += norm * norm
-                    }
-                    sampleCount = count
-                }
+            val encoding = when (audioFormat) {
+                AudioFormat.ENCODING_DEFAULT, AudioFormat.ENCODING_PCM_16BIT -> MicPcmProcessor.Encoding.PCM16
+                AudioFormat.ENCODING_PCM_FLOAT -> MicPcmProcessor.Encoding.FLOAT
+                AudioFormat.ENCODING_PCM_8BIT -> MicPcmProcessor.Encoding.PCM8
+                else -> return captureTimeNs
             }
             val now = SystemClock.elapsedRealtime()
-            if (sampleCount > 0 && now - lastMeterUpdateMs >= 60L) {
+            val updateMeter = now - lastMeterUpdateMs >= 60L
+            val rms = processor.process(buffer, encoding, bytesRead, channelCount, sampleRate, currentInputGain, updateMeter)
+            if (updateMeter) {
                 lastMeterUpdateMs = now
-                val rms = sqrt(sumSq / sampleCount).toFloat()
                 VoiceStateStore.setMicLevel((rms * 4.5f).coerceIn(0f, 1f))
             }
             return captureTimeNs
@@ -2009,7 +1966,9 @@ class VoiceSessionService : Service() {
         val micTrack = lkRoom.localParticipant
             .getTrackPublication(Track.Source.MICROPHONE)
             ?.track as? LocalAudioTrack
-        micTrack?.setAudioBufferCallback(if (muted) null else micAudioCallback)
+        micTrack?.setAudioBufferCallback(
+            if (muted) null else micAudioCallback(appliedAudioOptions?.noiseSuppression == true),
+        )
         if (muted || micTrack == null) {
             VoiceStateStore.setMicLevel(0f)
         }
