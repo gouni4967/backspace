@@ -134,7 +134,8 @@ export function MainContent() {
 
   useEffect(() => {
     const handleFullscreenChange = () => {
-      setVoiceFullscreen(!!getFullscreenElement());
+      const el = voiceContainerRef.current;
+      setVoiceFullscreen(!!el && getFullscreenElement() === el);
     };
     document.addEventListener('fullscreenchange', handleFullscreenChange);
     document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
@@ -147,7 +148,7 @@ export function MainContent() {
   useEffect(() => {
     const el = voiceContainerRef.current as FullscreenCapableElement | null;
     const d = document as FullscreenCapableDocument;
-    const inFullscreen = !!getFullscreenElement();
+    const isContainerFullscreen = el !== null && getFullscreenElement() === el;
 
     const enter = async () => {
       if (!el) return;
@@ -180,9 +181,9 @@ export function MainContent() {
       }
     };
 
-    if (voiceFullscreen && el && !inFullscreen) {
+    if (voiceFullscreen && el && !isContainerFullscreen) {
       void enter();
-    } else if (!voiceFullscreen && inFullscreen) {
+    } else if (!voiceFullscreen && isContainerFullscreen) {
       void exit();
     }
   }, [voiceFullscreen, getFullscreenElement]);
