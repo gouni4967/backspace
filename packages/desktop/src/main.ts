@@ -6,6 +6,7 @@ import {
   Notification,
   nativeImage,
   ipcMain,
+  powerSaveBlocker,
   shell,
   screen,
   session,
@@ -61,6 +62,10 @@ import {
   type ScreenSharePickerMode,
 } from './screenSharePolicy';
 import { getDesktopLanguage, isDesktopLanguage, saveStoredLanguage, translateDesktop } from './l10n';
+import {
+  applyBackgroundAudioSwitches,
+  AUDIO_KEEPALIVE_RECOVERY_SCRIPT,
+} from './backgroundAudioPolicy';
 
 // Override Electron's package.json-derived app name so userData lives at
 // "<appData>/Backspace" instead of leaking the monorepo's "@backspace/desktop"
@@ -87,6 +92,7 @@ app.setName('Backspace');
 let mainWindow: BrowserWindow | null = null;
 const keybindManager = new KeybindManager();
 let tray: Tray | null = null;
+let powerSaveBlockerId: number | null = null;
 let isQuitting = false;
 let pendingDeepLink: string | null = null;
 
@@ -381,6 +387,7 @@ function createWindow(): void {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      backgroundThrottling: false,
     },
   });
 
@@ -466,7 +473,26 @@ function createWindow(): void {
     if (isMainFrame && errorCode !== -3) systemAudio.stop();
   });
 
+  const audioRecoveryTimers = new Set<ReturnType<typeof setTimeout>>();
+  const scheduleKeepAliveAudioRecovery = () => {
+    for (const delayMs of [150, 600]) {
+      const timer = setTimeout(() => {
+        audioRecoveryTimers.delete(timer);
+        if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+          mainWindow.webContents.executeJavaScript(AUDIO_KEEPALIVE_RECOVERY_SCRIPT).catch(() => {});
+        }
+      }, delayMs);
+      audioRecoveryTimers.add(timer);
+    }
+  };
+  mainWindow.on('minimize', scheduleKeepAliveAudioRecovery);
+  mainWindow.on('hide', scheduleKeepAliveAudioRecovery);
+  mainWindow.on('restore', scheduleKeepAliveAudioRecovery);
+  mainWindow.on('show', scheduleKeepAliveAudioRecovery);
+
   mainWindow.on('closed', () => {
+    for (const timer of audioRecoveryTimers) clearTimeout(timer);
+    audioRecoveryTimers.clear();
     systemAudio.stop();
     setMainWindow(null);
     mainWindow = null;
@@ -1212,6 +1238,9 @@ function handleDeepLink(url: string): void {
 }
 
 
+// Keep voice call audio alive when the window is minimized or occluded.
+applyBackgroundAudioSwitches(app.commandLine, process.platform);
+
 // Electron 36+ defaults to GTK 4 on GNOME, which crashes if GTK 2/3
 // libraries are loaded in the same process. Force GTK 3 for compatibility.
 if (process.platform === 'linux') {
@@ -1419,6 +1448,12 @@ if (!gotTheLock) {
     createWindow();
     createTray();
 
+    // Prevent OS-level app suspension / EcoQoS throttling while running in the background
+    // (does not block monitor sleep or screensaver).
+    if (powerSaveBlockerId === null) {
+      powerSaveBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+    }
+
     // AGPL-3.0 § 13: native About panel advertises the version + source repo.
     app.setAboutPanelOptions({
       applicationName: 'Backspace',
@@ -1538,6 +1573,10 @@ if (!gotTheLock) {
   });
 
   app.on('before-quit', () => {
+    if (powerSaveBlockerId !== null && powerSaveBlocker.isStarted(powerSaveBlockerId)) {
+      powerSaveBlocker.stop(powerSaveBlockerId);
+    }
+    powerSaveBlockerId = null;
     systemAudio.stop();
     isQuitting = true;
     stopActivityDetection();

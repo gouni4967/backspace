@@ -64,11 +64,26 @@ export function useAudioTrackPlayer(
     // --- Keep-alive: attach track to <audio> element (always muted) ---
     // Chrome needs an HTML element consuming the WebRTC track or it
     // stops the audio pipeline for that track entirely.
+    let disposed = false;
+    const ensureKeepAlivePlaying = () => {
+      if (disposed || !audioEl || track.readyState !== 'live') return;
+      if (audioEl.paused) {
+        audioEl.play().catch(() => {});
+      }
+    };
+    const onVisibilityChange = () => {
+      ensureKeepAlivePlaying();
+    };
     if (audioEl) {
       audioEl.srcObject = new MediaStream([track]);
       audioEl.muted = true;
       audioEl.volume = 0;
+      audioEl.addEventListener('pause', ensureKeepAlivePlaying);
+      audioEl.addEventListener('stalled', ensureKeepAlivePlaying);
       audioEl.play().catch(() => {});
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
     }
 
     // --- Web Audio pipeline for actual output ---
@@ -90,6 +105,14 @@ export function useAudioTrackPlayer(
     gainRef.current = gain;
 
     return () => {
+      disposed = true;
+      if (audioEl) {
+        audioEl.removeEventListener('pause', ensureKeepAlivePlaying);
+        audioEl.removeEventListener('stalled', ensureKeepAlivePlaying);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
       source.disconnect();
       gain.disconnect();
       sourceRef.current = null;

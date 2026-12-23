@@ -108,11 +108,22 @@ export class AudioManager {
     this.keepAliveOscillator.start();
 
     this.ctx.onstatechange = () => {
-      console.log(`[AudioManager] Context state: ${this.ctx?.state}`);
-      if (this.ctx?.state === 'running') {
+      const state = this.ctx?.state as string | undefined;
+      console.log(`[AudioManager] Context state: ${state}`);
+      if (state === 'running') {
         this.notifyResumed();
+      } else if ((state === 'suspended' || state === 'interrupted') && this.currentStream?.active) {
+        this.ctx?.resume().catch(() => {});
       }
     };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (this.ctx && this.ctx.state !== 'running' && this.currentStream?.active) {
+          this.ctx.resume().catch(() => {});
+        }
+      });
+    }
 
     this.isInitialized = true;
 
