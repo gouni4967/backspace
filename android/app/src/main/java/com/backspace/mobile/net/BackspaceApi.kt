@@ -816,6 +816,28 @@ object BackspaceApi {
         chatFullImageCache.evictAll()
     }
 
+    /**
+     * Shed cached bitmaps when Android signals UI hide or low-memory pressure so low-RAM
+     * devices (e.g. 3-4 GB phones) keep the active voice session alive when the screen turns off.
+     */
+    @Suppress("DEPRECATION")
+    fun trimMemoryCaches(level: Int) {
+        when {
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+                level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+                clearAvatarCache()
+            }
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> {
+                chatFullImageCache.evictAll()
+                bannerCache.evictAll()
+                chatThumbCache.trimToSize(3 * 1024)
+                avatarCache.trimToSize(32)
+            }
+        }
+    }
+
     private fun chatImageCacheKey(url: okhttp3.HttpUrl, maxDimension: Int): String =
         "$maxDimension|$url"
 

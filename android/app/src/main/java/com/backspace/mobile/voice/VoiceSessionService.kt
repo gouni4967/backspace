@@ -12,9 +12,11 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioFormat
 import android.media.projection.MediaProjection
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.OrientationEventListener
@@ -35,6 +37,7 @@ import io.livekit.android.LiveKit
 import io.livekit.android.LiveKitOverrides
 import io.livekit.android.RoomOptions
 import io.livekit.android.audio.AudioBufferCallback
+import io.livekit.android.audio.AudioProcessorOptions
 import io.livekit.android.audio.AudioSwitchHandler
 import io.livekit.android.events.DisconnectReason
 import io.livekit.android.events.RoomEvent
@@ -93,8 +96,12 @@ class VoiceSessionService : Service() {
     private var webSocket: WebSocket? = null
     private var room: Room? = null
     private var audioSwitchHandler: AudioSwitchHandler? = null
+    private var noisePostProcessor: CaptureNoisePostProcessor? = null
     private var appliedAudioOptions: LocalAudioTrackOptions? = null
+    @Volatile private var appliedNoiseMode: NoiseSuppressionMode = NoiseSuppressionMode.OFF
     @Volatile private var currentInputGain: Float = 1f
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
     private var activeSessionId: Long = 0L
     private var activeToken: String? = null
     private var activeChannelId: String? = null
@@ -134,8 +141,11 @@ class VoiceSessionService : Service() {
     private val watchedCameras = HashSet<String>()
     private val cameraSubscriptions = HashMap<String, Boolean>()
 
-    private fun micAudioCallback(suppressNoise: Boolean) = object : AudioBufferCallback {
-        private val processor = MicPcmProcessor(suppressNoise)
+    private fun micAudioCallback() = object : AudioBufferCallback {
+        // Noise suppression runs AFTER WebRTC AEC/AGC via CaptureNoisePostProcessor so AGC
+        // never re-amplifies gated noise. This callback handles user input volume gain and
+        // provides fallback metering when AI noise suppression is OFF.
+        private val processor = MicPcmProcessor(suppressNoise = false)
         private var lastMeterUpdateMs = 0L
 
         override fun onBuffer(
@@ -153,7 +163,7 @@ class VoiceSessionService : Service() {
                 else -> return captureTimeNs
             }
             val now = SystemClock.elapsedRealtime()
-            val updateMeter = now - lastMeterUpdateMs >= 60L
+            val updateMeter = !appliedNoiseMode.usesAiSuppressor && (now - lastMeterUpdateMs >= 60L)
             val rms = processor.process(buffer, encoding, bytesRead, channelCount, sampleRate, currentInputGain, updateMeter)
             if (updateMeter) {
                 lastMeterUpdateMs = now
@@ -279,9 +289,63 @@ class VoiceSessionService : Service() {
     override fun onDestroy() {
         sessionJob?.cancel()
         teardownSession(sendLeave = true)
+        releaseCallLocks()
         if (activeInstance === this) activeInstance = null
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        BackspaceApi.trimMemoryCaches(level)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        BackspaceApi.clearAvatarCache()
+    }
+
+    private fun acquireCallLocks() {
+        runCatching {
+            val pm = getSystemService(PowerManager::class.java)
+            if (pm != null) {
+                val wl = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Backspace:VoiceSession").apply {
+                    setReferenceCounted(false)
+                }.also { wakeLock = it }
+                if (!wl.isHeld) {
+                    wl.acquire(WAKE_LOCK_TIMEOUT_MS)
+                }
+            }
+        }
+        runCatching {
+            val wm = applicationContext.getSystemService(WifiManager::class.java)
+            if (wm != null) {
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                val lock = wifiLock ?: wm.createWifiLock(mode, "Backspace:VoiceWifi").apply {
+                    setReferenceCounted(false)
+                }.also { wifiLock = it }
+                if (!lock.isHeld) {
+                    lock.acquire()
+                }
+            }
+        }
+    }
+
+    private fun releaseCallLocks() {
+        runCatching {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        }
+        wakeLock = null
+        runCatching {
+            wifiLock?.let { if (it.isHeld) it.release() }
+        }
+        wifiLock = null
     }
 
     private suspend fun joinChannel(
@@ -318,6 +382,7 @@ class VoiceSessionService : Service() {
         }
 
         try {
+            acquireCallLocks()
             val lk = BackspaceApi.getLiveKitToken(token, channelId)
             openAuthenticatedWebSocket(token, channelId, sessionId)
 
@@ -325,6 +390,17 @@ class VoiceSessionService : Service() {
             currentInputGain = (appSettings.inputVolumePercent / 100f).coerceIn(0f, 2f)
             val captureDefaults = captureOptionsFor(appSettings)
             appliedAudioOptions = captureDefaults
+            appliedNoiseMode = appSettings.noiseSuppressionMode
+            val postProcessor = CaptureNoisePostProcessor(
+                engineFactory = AndroidFrameNoiseEngineFactory(applicationContext),
+                initialMode = appSettings.noiseSuppressionMode,
+                onMeterRms = { rms ->
+                    if (!muted) {
+                        VoiceStateStore.setMicLevel((rms * 4.5f).coerceIn(0f, 1f))
+                    }
+                },
+            )
+            noisePostProcessor = postProcessor
             val handler = AudioSwitchHandler(applicationContext).apply {
                 preferredDeviceList = preferredDevicesFor(appSettings.outputRoute)
                 audioDeviceChangeListener = { _, selected ->
@@ -344,10 +420,16 @@ class VoiceSessionService : Service() {
                 overrides = LiveKitOverrides(
                     audioOptions = AudioOptions(
                         audioHandler = handler,
+                        audioProcessorOptions = AudioProcessorOptions(
+                            capturePostProcessor = postProcessor,
+                            capturePostBypass = !appSettings.noiseSuppressionMode.usesAiSuppressor,
+                        ),
                         javaAudioDeviceModuleCustomizer = { builder ->
                             val allowHw = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                             builder.setUseHardwareAcousticEchoCanceler(allowHw && appSettings.echoCancellation)
-                            builder.setUseHardwareNoiseSuppressor(allowHw && appSettings.noiseSuppression)
+                            // Disable OEM hardware noise suppressor so it never degrades or double-filters
+                            // audio fed into RNNoise / DeepFilterNet3 (and truly disables NS in OFF mode).
+                            builder.setUseHardwareNoiseSuppressor(false)
                         },
                     ),
                 ),
@@ -1967,7 +2049,7 @@ class VoiceSessionService : Service() {
             .getTrackPublication(Track.Source.MICROPHONE)
             ?.track as? LocalAudioTrack
         micTrack?.setAudioBufferCallback(
-            if (muted) null else micAudioCallback(appliedAudioOptions?.noiseSuppression == true),
+            if (muted) null else micAudioCallback(),
         )
         if (muted || micTrack == null) {
             VoiceStateStore.setMicLevel(0f)
@@ -1982,6 +2064,15 @@ class VoiceSessionService : Service() {
 
         val currentRoom = room ?: return
         currentRoom.videoTrackCaptureDefaults = videoCaptureOptionsFor(settings)
+
+        // Switch neural noise suppression mode live without tearing down the mic track.
+        appliedNoiseMode = settings.noiseSuppressionMode
+        noisePostProcessor?.setMode(settings.noiseSuppressionMode)
+        runCatching {
+            currentRoom.audioProcessingController.bypassCapturePostProcessing =
+                !settings.noiseSuppressionMode.usesAiSuppressor
+        }
+
         val nextOptions = captureOptionsFor(settings)
         if (appliedAudioOptions == nextOptions) return
         appliedAudioOptions = nextOptions
@@ -2018,7 +2109,9 @@ class VoiceSessionService : Service() {
     }
 
     private fun captureOptionsFor(settings: AppSettings) = LocalAudioTrackOptions(
-        noiseSuppression = settings.noiseSuppression,
+        // Noise suppression runs in CaptureNoisePostProcessor (RNNoise / DeepFilterNet3)
+        // after WebRTC AEC & AGC; keep WebRTC NS off to avoid double-filtering.
+        noiseSuppression = false,
         echoCancellation = settings.echoCancellation,
         autoGainControl = settings.autoGainControl,
     )
@@ -2118,7 +2211,14 @@ class VoiceSessionService : Service() {
 
         val lkRoom = room
         room = null
+        val processor = noisePostProcessor
+        noisePostProcessor = null
+        appliedNoiseMode = NoiseSuppressionMode.OFF
         if (lkRoom != null) {
+            runCatching {
+                lkRoom.audioProcessingController.bypassCapturePostProcessing = true
+                lkRoom.audioProcessingController.capturePostProcessor = null
+            }
             runCatching {
                 (lkRoom.localParticipant.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack)
                     ?.setAudioBufferCallback(null)
@@ -2126,6 +2226,8 @@ class VoiceSessionService : Service() {
             runCatching { lkRoom.disconnect() }
             runCatching { lkRoom.release() }
         }
+        runCatching { processor?.release() }
+        releaseCallLocks()
         audioSwitchHandler?.audioDeviceChangeListener = null
         audioSwitchHandler = null
         appliedAudioOptions = null
@@ -2220,6 +2322,8 @@ class VoiceSessionService : Service() {
             .setSmallIcon(R.drawable.ic_mic)
             .setContentTitle(l.getString(R.string.voice_service_notif_title, channelName.ifBlank { l.getString(R.string.app_name) }))
             .setContentText(statusText)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openPending)
@@ -2269,6 +2373,7 @@ class VoiceSessionService : Service() {
     companion object {
         private const val CHANNEL_ID = "backspace_voice_channel"
         private const val NOTIFICATION_ID = 1001
+        private const val WAKE_LOCK_TIMEOUT_MS = 8L * 60L * 60L * 1000L
 
         private fun nextWsReconnectDelayMs(attempt: Int): Long {
             val shift = attempt.coerceIn(0, 4)

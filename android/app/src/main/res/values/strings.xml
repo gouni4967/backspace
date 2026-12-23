@@ -660,8 +660,16 @@
     <string name="voice_settings_test_sound">테스트 소리 재생</string>
     <string name="voice_settings_output_zero">출력 음량이 0%%로 설정되어 있어요.</string>
     <string name="voice_settings_processing_section">음성 처리</string>
-    <string name="voice_settings_noise_title">소음 제거</string>
-    <string name="voice_settings_noise_desc">주변 배경 소음과 잡음을 줄여요. (WebRTC · 기기 소음 억제)</string>
+    <string name="voice_settings_noise_title">소음 제거 (AI)</string>
+    <string name="voice_settings_noise_mode_off">끔</string>
+    <string name="voice_settings_noise_mode_rnnoise">가벼움 (RNNoise)</string>
+    <string name="voice_settings_noise_mode_deepfilter">강력함 (DeepFilterNet)</string>
+    <string name="voice_settings_noise_desc_off">AI 소음 제거를 끕니다. 추가 CPU·RAM을 사용하지 않아요.</string>
+    <string name="voice_settings_noise_desc_rnnoise">PC와 동일한 경량 AI(RNNoise)로 배경 잡음을 줄여요. 램이 적은 폰(3~4GB)에 추천해요.</string>
+    <string name="voice_settings_noise_desc_deepfilter">강력한 AI(DeepFilterNet3)로 말할 때 들어오는 주변 소음·생활소음·말소리까지 크게 차단해요.</string>
+    <string name="voice_settings_noise_recommended_rnnoise">이 기기 권장: 가벼움 (RNNoise) — 저램 환경에서 안정적이에요.</string>
+    <string name="voice_settings_noise_recommended_deepfilter">이 기기 권장: 강력함 (DeepFilterNet)</string>
+    <string name="voice_settings_noise_desc">주변 배경 소음과 잡음을 줄여요.</string>
     <string name="voice_settings_echo_title">에코 제거</string>
     <string name="voice_settings_echo_desc">스피커 소리가 마이크로 다시 들어가는 울림을 제거해요.</string>
     <string name="voice_settings_agc_title">마이크 음량 자동 조절</string>
@@ -696,6 +704,12 @@
     <string name="voice_settings_pip_section">화면 속 화면 (PiP)</string>
     <string name="voice_settings_pip_title">화면 속 화면 모드 사용</string>
     <string name="voice_settings_pip_desc">음성 통화나 화면 공유를 보는 중에 앱을 벗어나면 작은 플로팅 창으로 유지해요.</string>
+    <string name="voice_settings_bg_section">백그라운드 통화 유지</string>
+    <string name="voice_settings_bg_title">배터리 최적화 제외</string>
+    <string name="voice_settings_bg_status_exempt">배터리 최적화가 제외되어 있어요. 화면을 꺼도 통화가 안정적으로 유지돼요.</string>
+    <string name="voice_settings_bg_status_restricted">배터리 최적화가 켜져 있어 화면을 끄면 통화가 끊길 수 있어요. (샤오미/MIUI는 앱 정보 → 배터리 절약 \'제한 없음\' 및 최근 앱 자물쇠 고정을 함께 권장해요.)</string>
+    <string name="voice_settings_bg_btn_exempt">배터리 설정 열기</string>
+    <string name="voice_settings_bg_btn_request">배터리 최적화 제외 설정</string>
     <string name="active_voice_pip_btn">PiP</string>
     <string name="active_voice_pip_desc">화면 속 화면 모드로 전환</string>
 

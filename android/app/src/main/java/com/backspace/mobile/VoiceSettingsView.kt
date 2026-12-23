@@ -2,7 +2,11 @@ package com.backspace.mobile
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Matrix
@@ -39,6 +43,7 @@ import androidx.lifecycle.lifecycleScope
 import com.backspace.mobile.data.AppSettings
 import com.backspace.mobile.data.AppSettingsStore
 import com.backspace.mobile.voice.AppSoundPlayer
+import com.backspace.mobile.voice.NoiseSuppressionMode
 import com.backspace.mobile.voice.VoicePhase
 import com.backspace.mobile.voice.VoiceSessionService
 import com.backspace.mobile.voice.VoiceStateStore
@@ -114,14 +119,18 @@ internal class VoiceSettingsView(
     }
     private val testSoundBtn = btn(act.getString(R.string.voice_settings_test_sound), C_ACTIVE, C_TEXT, C_ACCENT) { playTestTone() }
 
-    private val noiseSuppressionSwitch = purpleSwitch { enabled ->
-        updateSettings { it.copy(noiseSuppression = enabled) }
-    }
+    private val noiseModeButtons = LinkedHashMap<NoiseSuppressionMode, TextView>()
+    private val noiseModeDescView = txt("", 12f, C_MUTED)
+    private val noiseModeRecommendedView = txt("", 12f, C_SOFT)
     private val echoCancellationSwitch = purpleSwitch { enabled ->
         updateSettings { it.copy(echoCancellation = enabled) }
     }
     private val autoGainSwitch = purpleSwitch { enabled ->
         updateSettings { it.copy(autoGainControl = enabled) }
+    }
+    private val bgStatusView = txt("", 12f, C_MUTED)
+    private val bgActionBtn = btn(act.getString(R.string.voice_settings_bg_btn_request), C_ACTIVE, C_TEXT, C_ACCENT) {
+        openBatteryOptimizationSettings()
     }
 
     private val effectVolValue = txt("100%", 12f, C_SOFT, true)
@@ -259,13 +268,33 @@ internal class VoiceSettingsView(
 
         addView(txt(act.getString(R.string.voice_settings_processing_section), 12f, C_MUTED, true), lpTop(4, 6))
         addView(card().apply {
-            addView(
-                toggleRow(
-                    act.getString(R.string.voice_settings_noise_title),
-                    act.getString(R.string.voice_settings_noise_desc),
-                    noiseSuppressionSwitch,
-                )
-            )
+            addView(txt(act.getString(R.string.voice_settings_noise_title), 14f, C_TEXT, true))
+            val noiseRow = LinearLayout(act).apply { orientation = HORIZONTAL }
+            NOISE_MODES.forEach { mode ->
+                val pill = txt(noiseModeLabel(mode), 12.5f, C_TEXT, true).apply {
+                    gravity = Gravity.CENTER
+                    minHeight = dp(42)
+                    setPadding(dp(6), dp(6), dp(6), dp(6))
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        val updated = updateSettings {
+                            it.copy(
+                                noiseSuppression = mode.usesAiSuppressor,
+                                noiseSuppressionMode = mode,
+                            )
+                        }
+                        renderNoiseModePills(updated.noiseSuppressionMode)
+                    }
+                }
+                noiseModeButtons[mode] = pill
+                noiseRow.addView(pill, LayoutParams(0, -2, 1f).apply {
+                    if (noiseRow.childCount > 0) marginStart = dp(6)
+                })
+            }
+            addView(noiseRow, lpTop(8))
+            addView(noiseModeDescView, lpTop(6))
+            addView(noiseModeRecommendedView, lpTop(4))
             addView(divider())
             addView(
                 toggleRow(
@@ -323,6 +352,13 @@ internal class VoiceSettingsView(
             }, lpTop(0, 12))
         }
 
+        addView(txt(act.getString(R.string.voice_settings_bg_section), 12f, C_MUTED, true), lpTop(4, 6))
+        addView(card().apply {
+            addView(txt(act.getString(R.string.voice_settings_bg_title), 14f, C_TEXT, true))
+            addView(bgStatusView, lpTop(4, 10))
+            addView(bgActionBtn)
+        }, lpTop(0, 12))
+
         refresh()
     }
 
@@ -337,7 +373,6 @@ internal class VoiceSettingsView(
         inputVolValue.text = "${s.inputVolumePercent}%"
         outputVolSeek.progress = s.outputVolumePercent
         outputVolValue.text = "${s.outputVolumePercent}%"
-        noiseSuppressionSwitch.isChecked = s.noiseSuppression
         echoCancellationSwitch.isChecked = s.echoCancellation
         autoGainSwitch.isChecked = s.autoGainControl
         effectVolSeek.progress = s.soundEffectVolumePercent
@@ -346,6 +381,8 @@ internal class VoiceSettingsView(
         if (pipSupported) pipSwitch.isChecked = s.pipEnabled
         syncing = false
 
+        renderNoiseModePills(s.noiseSuppressionMode)
+        refreshBatteryStatus()
         renderRoutePills(s.outputRoute)
         refreshCameraOptions(s.cameraDeviceId)
         renderVoiceState(VoiceStateStore.state.value)
@@ -389,6 +426,13 @@ internal class VoiceSettingsView(
     fun onHostStop() {
         pendingStartPreview = false
         stopCameraPreview()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus && visibility == VISIBLE) {
+            refreshBatteryStatus()
+        }
     }
 
     override fun onDetachedFromWindow() {
@@ -811,6 +855,72 @@ internal class VoiceSettingsView(
         }
     }
 
+    private fun renderNoiseModePills(selectedMode: NoiseSuppressionMode) {
+        noiseModeButtons.forEach { (mode, v) ->
+            val on = mode == selectedMode
+            val label = noiseModeLabel(mode)
+            v.isSelected = on
+            v.contentDescription = if (on) act.getString(R.string.common_selected_a11y, label) else label
+            v.background = box(if (on) C_ACTIVE else C_CARD, 12, if (on) C_SOFT else C_BORDER)
+            v.setTextColor(if (on) C_TEXT else C_MUTED)
+        }
+        noiseModeDescView.text = when (selectedMode) {
+            NoiseSuppressionMode.OFF -> act.getString(R.string.voice_settings_noise_desc_off)
+            NoiseSuppressionMode.RNNOISE -> act.getString(R.string.voice_settings_noise_desc_rnnoise)
+            NoiseSuppressionMode.DEEPFILTER -> act.getString(R.string.voice_settings_noise_desc_deepfilter)
+        }
+        noiseModeRecommendedView.text = when (store.recommendedNoiseSuppressionMode()) {
+            NoiseSuppressionMode.RNNOISE -> act.getString(R.string.voice_settings_noise_recommended_rnnoise)
+            else -> act.getString(R.string.voice_settings_noise_recommended_deepfilter)
+        }
+    }
+
+    private fun noiseModeLabel(mode: NoiseSuppressionMode): String = when (mode) {
+        NoiseSuppressionMode.OFF -> act.getString(R.string.voice_settings_noise_mode_off)
+        NoiseSuppressionMode.RNNOISE -> act.getString(R.string.voice_settings_noise_mode_rnnoise)
+        NoiseSuppressionMode.DEEPFILTER -> act.getString(R.string.voice_settings_noise_mode_deepfilter)
+    }
+
+    private fun refreshBatteryStatus() {
+        val pm = act.getSystemService(PowerManager::class.java)
+        val exempt = runCatching { pm?.isIgnoringBatteryOptimizations(act.packageName) == true }.getOrDefault(false)
+        bgStatusView.text = act.getString(
+            if (exempt) R.string.voice_settings_bg_status_exempt else R.string.voice_settings_bg_status_restricted,
+        )
+        bgStatusView.setTextColor(if (exempt) C_SPEAKING else C_MUTED)
+        bgActionBtn.text = act.getString(
+            if (exempt) R.string.voice_settings_bg_btn_exempt else R.string.voice_settings_bg_btn_request,
+        )
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun openBatteryOptimizationSettings() {
+        val pm = act.getSystemService(PowerManager::class.java)
+        val exempt = runCatching { pm?.isIgnoringBatteryOptimizations(act.packageName) == true }.getOrDefault(false)
+        val candidates = buildList {
+            if (!exempt) {
+                add(
+                    Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                        data = Uri.parse("package:${act.packageName}")
+                    },
+                )
+            }
+            add(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            add(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.parse("package:${act.packageName}")
+                },
+            )
+        }
+        for (intent in candidates) {
+            val started = runCatching {
+                act.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (started) return
+        }
+    }
+
     private fun renderRoutePills(selectedRoute: String) = routeButtons.forEach { (key, v) ->
         val on = key == selectedRoute
         val label = routeLabel(key)
@@ -958,6 +1068,11 @@ internal class VoiceSettingsView(
         val C_ACCENT = 0xFF7C6CF6.toInt(); val C_SOFT = 0xFFC4B5FD.toInt(); val C_ACTIVE = 0xFF3B3165.toInt()
         val C_SPEAKING = 0xFF34D399.toInt(); val C_DANGER = 0xFFC93B4B.toInt(); val C_ERR = 0xFFFDA4AF.toInt()
         val C_TEXT = 0xFFEFEFEF.toInt(); val C_MUTED = 0xFFA0A0AA.toInt()
+        val NOISE_MODES = listOf(
+            NoiseSuppressionMode.OFF,
+            NoiseSuppressionMode.RNNOISE,
+            NoiseSuppressionMode.DEEPFILTER,
+        )
         val ROUTE_KEYS = listOf(
             AppSettingsStore.ROUTE_AUTO,
             AppSettingsStore.ROUTE_SPEAKER,

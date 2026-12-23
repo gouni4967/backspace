@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.os.LocaleList
+import com.backspace.mobile.voice.NoiseSuppressionMode
 import com.backspace.mobile.voice.ScreenShareQualityPreset
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -15,6 +16,7 @@ data class AppSettings(
     val outputVolumePercent: Int = AppSettingsStore.DEFAULT_VOLUME_PERCENT,
     val outputRoute: String = AppSettingsStore.ROUTE_AUTO,
     val noiseSuppression: Boolean = true,
+    val noiseSuppressionMode: NoiseSuppressionMode = NoiseSuppressionMode.DEEPFILTER,
     val echoCancellation: Boolean = true,
     val autoGainControl: Boolean = true,
     val soundEffectVolumePercent: Int = AppSettingsStore.DEFAULT_VOLUME_PERCENT,
@@ -26,28 +28,46 @@ data class AppSettings(
 
 class AppSettingsStore internal constructor(
     private val prefs: SharedPreferences,
+    private val defaultNoiseSuppressionMode: NoiseSuppressionMode = NoiseSuppressionMode.DEEPFILTER,
 ) {
     constructor(context: Context) : this(
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+        prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
+        defaultNoiseSuppressionMode = NoiseSuppressionMode.defaultForContext(context),
     )
 
-    fun load(): AppSettings = AppSettings(
-        language = normalizeLanguage(prefs.getString(KEY_LANGUAGE, DEFAULT_LANGUAGE)),
-        interfaceScalePercent = normalizeInterfaceScale(prefs.getInt(KEY_INTERFACE_SCALE, DEFAULT_INTERFACE_SCALE)),
-        inputVolumePercent = normalizeVolume(prefs.getInt(KEY_INPUT_VOLUME, DEFAULT_VOLUME_PERCENT)),
-        outputVolumePercent = normalizeVolume(prefs.getInt(KEY_OUTPUT_VOLUME, DEFAULT_VOLUME_PERCENT)),
-        outputRoute = normalizeOutputRoute(prefs.getString(KEY_OUTPUT_ROUTE, ROUTE_AUTO)),
-        noiseSuppression = prefs.getBoolean(KEY_NOISE_SUPPRESSION, true),
-        echoCancellation = prefs.getBoolean(KEY_ECHO_CANCELLATION, true),
-        autoGainControl = prefs.getBoolean(KEY_AUTO_GAIN_CONTROL, true),
-        soundEffectVolumePercent = normalizeVolume(prefs.getInt(KEY_SOUND_EFFECT_VOLUME, DEFAULT_VOLUME_PERCENT)),
-        messageSoundAllChannels = prefs.getBoolean(KEY_MESSAGE_SOUND_ALL_CHANNELS, false),
-        cameraDeviceId = normalizeCameraDeviceId(prefs.getString(KEY_CAMERA_DEVICE_ID, null)),
-        pipEnabled = prefs.getBoolean(KEY_PIP_ENABLED, true),
-        screenShareQualityPreset = normalizeScreenShareQualityPreset(
-            prefs.getString(KEY_SCREEN_SHARE_QUALITY_PRESET, null),
-        ),
-    )
+    fun load(): AppSettings {
+        val legacyNoiseSuppression = prefs.getBoolean(KEY_NOISE_SUPPRESSION, true)
+        val resolvedNoiseMode = NoiseSuppressionMode.resolve(
+            storedMode = prefs.getString(KEY_NOISE_SUPPRESSION_MODE, null),
+            legacyNoiseSuppression = legacyNoiseSuppression,
+            defaultAiMode = defaultNoiseSuppressionMode,
+        )
+        return AppSettings(
+            language = normalizeLanguage(prefs.getString(KEY_LANGUAGE, DEFAULT_LANGUAGE)),
+            interfaceScalePercent = normalizeInterfaceScale(prefs.getInt(KEY_INTERFACE_SCALE, DEFAULT_INTERFACE_SCALE)),
+            inputVolumePercent = normalizeVolume(prefs.getInt(KEY_INPUT_VOLUME, DEFAULT_VOLUME_PERCENT)),
+            outputVolumePercent = normalizeVolume(prefs.getInt(KEY_OUTPUT_VOLUME, DEFAULT_VOLUME_PERCENT)),
+            outputRoute = normalizeOutputRoute(prefs.getString(KEY_OUTPUT_ROUTE, ROUTE_AUTO)),
+            noiseSuppression = resolvedNoiseMode.usesAiSuppressor,
+            noiseSuppressionMode = resolvedNoiseMode,
+            echoCancellation = prefs.getBoolean(KEY_ECHO_CANCELLATION, true),
+            autoGainControl = prefs.getBoolean(KEY_AUTO_GAIN_CONTROL, true),
+            soundEffectVolumePercent = normalizeVolume(prefs.getInt(KEY_SOUND_EFFECT_VOLUME, DEFAULT_VOLUME_PERCENT)),
+            messageSoundAllChannels = prefs.getBoolean(KEY_MESSAGE_SOUND_ALL_CHANNELS, false),
+            cameraDeviceId = normalizeCameraDeviceId(prefs.getString(KEY_CAMERA_DEVICE_ID, null)),
+            pipEnabled = prefs.getBoolean(KEY_PIP_ENABLED, true),
+            screenShareQualityPreset = normalizeScreenShareQualityPreset(
+                prefs.getString(KEY_SCREEN_SHARE_QUALITY_PRESET, null),
+            ),
+        )
+    }
+
+    fun hasExplicitNoiseSuppressionMode(): Boolean =
+        NoiseSuppressionMode.fromStorageValueOrNull(
+            prefs.getString(KEY_NOISE_SUPPRESSION_MODE, null),
+        ) != null
+
+    fun recommendedNoiseSuppressionMode(): NoiseSuppressionMode = defaultNoiseSuppressionMode
 
     fun hasExplicitScreenShareQualityPreset(): Boolean =
         ScreenShareQualityPreset.fromStorageValueOrNull(
@@ -64,15 +84,25 @@ class AppSettingsStore internal constructor(
     fun update(transform: (AppSettings) -> AppSettings): AppSettings {
         val current = load()
         val hasStoredPreset = hasExplicitScreenShareQualityPreset()
+        val hasStoredNoiseMode = hasExplicitNoiseSuppressionMode()
         val raw = transform(current)
         val normalizedPreset = normalizeScreenShareQualityPreset(raw.screenShareQualityPreset)
         val presetChanged = normalizedPreset != current.screenShareQualityPreset
+        val resolvedNoiseMode = when {
+            raw.noiseSuppressionMode != current.noiseSuppressionMode -> raw.noiseSuppressionMode
+            raw.noiseSuppression != current.noiseSuppression ->
+                if (raw.noiseSuppression) defaultNoiseSuppressionMode else NoiseSuppressionMode.OFF
+            else -> current.noiseSuppressionMode
+        }
+        val noiseModeChanged = resolvedNoiseMode != current.noiseSuppressionMode
         val next = raw.copy(
             language = normalizeLanguage(raw.language),
             interfaceScalePercent = normalizeInterfaceScale(raw.interfaceScalePercent),
             inputVolumePercent = normalizeVolume(raw.inputVolumePercent),
             outputVolumePercent = normalizeVolume(raw.outputVolumePercent),
             outputRoute = normalizeOutputRoute(raw.outputRoute),
+            noiseSuppression = resolvedNoiseMode.usesAiSuppressor,
+            noiseSuppressionMode = resolvedNoiseMode,
             soundEffectVolumePercent = normalizeVolume(raw.soundEffectVolumePercent),
             cameraDeviceId = normalizeCameraDeviceId(raw.cameraDeviceId),
             screenShareQualityPreset = normalizedPreset,
@@ -90,6 +120,9 @@ class AppSettingsStore internal constructor(
             .putBoolean(KEY_MESSAGE_SOUND_ALL_CHANNELS, next.messageSoundAllChannels)
             .putString(KEY_CAMERA_DEVICE_ID, next.cameraDeviceId)
             .putBoolean(KEY_PIP_ENABLED, next.pipEnabled)
+        if (hasStoredNoiseMode || noiseModeChanged) {
+            editor.putString(KEY_NOISE_SUPPRESSION_MODE, next.noiseSuppressionMode.storageValue)
+        }
         if (hasStoredPreset || presetChanged) {
             editor.putString(KEY_SCREEN_SHARE_QUALITY_PRESET, next.screenShareQualityPreset)
         }
@@ -105,6 +138,7 @@ class AppSettingsStore internal constructor(
         private const val KEY_OUTPUT_VOLUME = "voice_output_volume_percent"
         private const val KEY_OUTPUT_ROUTE = "voice_output_route"
         private const val KEY_NOISE_SUPPRESSION = "voice_noise_suppression"
+        internal const val KEY_NOISE_SUPPRESSION_MODE = "voice_noise_suppression_mode"
         private const val KEY_ECHO_CANCELLATION = "voice_echo_cancellation"
         private const val KEY_AUTO_GAIN_CONTROL = "voice_auto_gain_control"
         private const val KEY_SOUND_EFFECT_VOLUME = "voice_sound_effect_volume_percent"
