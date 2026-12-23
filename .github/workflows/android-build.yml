@@ -84,7 +84,7 @@ jobs:
           if-no-files-found: error
 
   publish-android:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/android-mic-noise'
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'codex/android-ai-noise'
     needs: build-debug
     runs-on: ubuntu-latest
     permissions:
