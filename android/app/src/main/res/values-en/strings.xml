@@ -896,11 +896,27 @@
     <string name="apk_downloading_percent">Downloading update… (%1$d%%)</string>
     <string name="apk_downloading_mb">Downloading update… (%1$s MB)</string>
     <string name="apk_install_complete">Update installed.</string>
-    <string name="apk_install_aborted">Update installation cancelled.</string>
+    <string name="apk_install_aborted">Update installation stopped.</string>
+    <string name="apk_install_aborted_unknown">Installation stopped. Android did not provide a specific reason.</string>
+    <string name="apk_install_permission_declined">The permission request was declined during installation.</string>
+    <string name="apk_install_session_abandoned">The Android installation session ended before the update was installed.</string>
+    <string name="apk_verification_timeout">Android ran out of time while verifying the update file.</string>
+    <string name="apk_verification_failed">Android could not verify the update file.</string>
+    <string name="apk_developer_verification_network">Android could not verify the app developer because the network was unavailable.</string>
+    <string name="apk_developer_verification_blocked">Android blocked installation because it could not verify the app developer.</string>
+    <string name="apk_developer_verification_failed">Android could not complete developer verification.</string>
+    <string name="apk_install_invalid">Android did not recognize the update file as a valid APK.</string>
+    <string name="apk_install_timeout">Installation timed out.</string>
+    <string name="apk_install_system_detail">Message from Android\n%1$s</string>
+    <string name="apk_install_status">Android status code %1$d</string>
+    <string name="apk_install_legacy">Package manager code %1$d</string>
+    <string name="apk_developer_status">Developer verification code %1$d</string>
+    <string name="apk_install_related_package">Related package %1$s</string>
+    <string name="apk_install_return_for_details">Installation stopped. Return to Backspace to see the reason.</string>
     <string name="apk_install_storage">Not enough storage to install the update.</string>
     <string name="apk_install_incompatible">This update is not compatible with this device.</string>
     <string name="apk_install_conflict">Update conflicts with the installed app.</string>
-    <string name="apk_install_blocked">Update installation was blocked by device policy.</string>
+    <string name="apk_install_blocked">The device blocked the update.</string>
     <string name="apk_install_failed">Failed to install update.</string>
 
     <!-- API Errors -->

@@ -21,8 +21,8 @@ android {
         applicationId = "com.backspace.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 40
-        versionName = "1.0.3"
+        versionCode = 41
+        versionName = "1.0.4"
         buildConfigField("String", "BASE_URL", "\"https://backspace-public.tail613fc0.ts.net:8443\"")
         buildConfigField("boolean", "FCM_CONFIGURED", hasGoogleServices.toString())
         ndk {

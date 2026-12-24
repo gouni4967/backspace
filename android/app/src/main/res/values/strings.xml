@@ -896,11 +896,27 @@
     <string name="apk_downloading_percent">업데이트 다운로드 중... (%1$d%%)</string>
     <string name="apk_downloading_mb">업데이트 다운로드 중... (%1$s MB)</string>
     <string name="apk_install_complete">업데이트가 완료되었습니다.</string>
-    <string name="apk_install_aborted">업데이트 설치가 취소되었습니다.</string>
+    <string name="apk_install_aborted">업데이트 설치가 중단되었습니다.</string>
+    <string name="apk_install_aborted_unknown">설치가 중단되었지만 Android가 구체적인 사유를 알려 주지 않았습니다.</string>
+    <string name="apk_install_permission_declined">설치 확인 단계에서 권한 요청이 거부되었습니다.</string>
+    <string name="apk_install_session_abandoned">설치를 마치기 전에 Android 설치 세션이 종료되었습니다.</string>
+    <string name="apk_verification_timeout">Android가 제한 시간 안에 업데이트 파일 검증을 마치지 못했습니다.</string>
+    <string name="apk_verification_failed">Android의 업데이트 파일 검증에 실패했습니다.</string>
+    <string name="apk_developer_verification_network">네트워크에 연결할 수 없어 Android가 앱 개발자를 인증하지 못했습니다.</string>
+    <string name="apk_developer_verification_blocked">Android가 앱 개발자를 인증할 수 없어 설치를 차단했습니다.</string>
+    <string name="apk_developer_verification_failed">Android가 앱 개발자 인증을 완료하지 못했습니다.</string>
+    <string name="apk_install_invalid">Android가 업데이트 파일을 유효한 APK로 인식하지 못했습니다.</string>
+    <string name="apk_install_timeout">설치 제한 시간이 초과되었습니다.</string>
+    <string name="apk_install_system_detail">Android가 보낸 메시지\n%1$s</string>
+    <string name="apk_install_status">Android 상태 코드 %1$d</string>
+    <string name="apk_install_legacy">패키지 관리자 코드 %1$d</string>
+    <string name="apk_developer_status">개발자 인증 코드 %1$d</string>
+    <string name="apk_install_related_package">관련 앱 패키지 %1$s</string>
+    <string name="apk_install_return_for_details">업데이트 설치가 중단되었습니다. Backspace로 돌아가 사유를 확인하세요.</string>
     <string name="apk_install_storage">저장 공간이 부족하여 업데이트를 설치할 수 없습니다.</string>
     <string name="apk_install_incompatible">이 기기와 호환되지 않는 업데이트입니다.</string>
     <string name="apk_install_conflict">기존 앱과 충돌하여 업데이트를 설치할 수 없습니다.</string>
-    <string name="apk_install_blocked">기기 정책에 의해 업데이트 설치가 차단되었습니다.</string>
+    <string name="apk_install_blocked">기기에서 업데이트 설치를 차단했습니다.</string>
     <string name="apk_install_failed">업데이트 설치에 실패했습니다.</string>
 
     <!-- API Errors -->

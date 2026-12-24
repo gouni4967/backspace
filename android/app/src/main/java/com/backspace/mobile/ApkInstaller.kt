@@ -105,7 +105,6 @@ object ApkInstaller {
             return
         }
 
-        activeActivityRef.set(WeakReference(activity))
         var job: Job? = null
         val ui = createProgressDialog(activity) {
             job?.cancel()
@@ -145,6 +144,11 @@ object ApkInstaller {
                 inProgress.set(false)
             }
         }
+    }
+
+    internal fun onHostResumed(activity: AppCompatActivity) {
+        activeActivityRef.set(WeakReference(activity))
+        ApkInstallFailureDialog.showPending(activity)
     }
 
     internal fun getForegroundActivity(): AppCompatActivity? =
@@ -457,7 +461,6 @@ class ApkInstallReceiver : BroadcastReceiver() {
             PackageInstaller.EXTRA_SESSION_ID,
             intent.getIntExtra(ApkInstaller.EXTRA_SESSION_ID, -1),
         )
-        val statusMessage = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
         when (status) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                 val confirmIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -476,25 +479,15 @@ class ApkInstallReceiver : BroadcastReceiver() {
             }
             PackageInstaller.STATUS_SUCCESS -> {
                 ApkInstaller.cancelInstallNotification(context, sessionId)
+                ApkInstallFailureDialog.clearPending(context)
                 ApkInstaller.showToast(context, locCtx.getString(R.string.apk_install_complete))
-            }
-            PackageInstaller.STATUS_FAILURE_ABORTED -> {
-                ApkInstaller.cancelInstallNotification(context, sessionId)
-                abandonSession(context, sessionId)
-                ApkInstaller.showToast(context, locCtx.getString(R.string.apk_install_aborted))
             }
             else -> {
                 ApkInstaller.cancelInstallNotification(context, sessionId)
                 abandonSession(context, sessionId)
-                Log.e(ApkInstaller.TAG, "Install failed (status=$status): $statusMessage")
-                val msg = locCtx.getString(when (status) {
-                    PackageInstaller.STATUS_FAILURE_STORAGE -> R.string.apk_install_storage
-                    PackageInstaller.STATUS_FAILURE_INCOMPATIBLE -> R.string.apk_install_incompatible
-                    PackageInstaller.STATUS_FAILURE_CONFLICT -> R.string.apk_install_conflict
-                    PackageInstaller.STATUS_FAILURE_BLOCKED -> R.string.apk_install_blocked
-                    else -> R.string.apk_install_failed
-                })
-                ApkInstaller.showToast(context, msg)
+                val failure = ApkInstallFailure.from(intent, status)
+                Log.w(ApkInstaller.TAG, "Install failed (status=$status, legacy=${failure.legacyStatus})")
+                ApkInstallFailureDialog.report(locCtx, failure.describe(locCtx))
             }
         }
     }

@@ -95,11 +95,11 @@ jobs:
           artifact-ids: ${{ needs.build-debug.outputs.signed_id }}
           path: signed
           merge-multiple: true
-      - name: Publish signed 1.0.3 APK
+      - name: Publish signed 1.0.4 APK
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          mv signed/backspace-firebase-preview.apk signed/backspace-android-40.apk
-          gh release upload android-latest signed/backspace-android-40.apk
+          mv signed/backspace-firebase-preview.apk signed/backspace-android-41.apk
+          gh release upload android-latest signed/backspace-android-41.apk

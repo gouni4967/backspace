@@ -586,6 +586,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPostResume() {
+        super.onPostResume()
+        ApkInstaller.onHostResumed(this)
+    }
+
     override fun onStop() {
         ActiveConversationTracker.setForeground(false)
         val call = VoiceStateStore.state.value
