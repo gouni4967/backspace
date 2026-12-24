@@ -73,7 +73,7 @@ object ApkUpdateCheck {
                 } ?: return@launch
 
                 if (dismissedVersionCode == update.versionCode) return@launch
-                if (activity.isFinishing || activity.isDestroyed) return@launch
+                if (activity.isFinishing || activity.isDestroyed || ApkInstallFailureDialog.hasFailure(activity)) return@launch
 
                 showUpdateDialog(activity, update, currentVersionCode)
             } catch (e: CancellationException) {

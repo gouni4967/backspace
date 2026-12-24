@@ -586,15 +586,34 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPostResume() {
+        super.onPostResume()
+        ApkInstaller.onHostResumed(this)
+    }
+
     override fun onStop() {
         ActiveConversationTracker.setForeground(false)
         val call = VoiceStateStore.state.value
         if (call.cameraEnabled || call.cameraChanging) VoiceSessionService.setCameraEnabled(this, false)
         if (::settingsPane.isInitialized) settingsPane.onHostStop()
         if (::activeVoicePane.isInitialized) activeVoicePane.releaseRenderers()
+        if (call.phase == VoicePhase.CONNECTED || call.phase == VoicePhase.RECONNECTING) {
+            BackspaceApi.trimMemoryCaches(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+        }
         dmRetry?.cancel()
         dmConnection.stop()
         super.onStop()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        BackspaceApi.trimMemoryCaches(level)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onLowMemory() {
+        super.onLowMemory()
+        BackspaceApi.clearAvatarCache()
     }
 
     override fun onUserLeaveHint() {

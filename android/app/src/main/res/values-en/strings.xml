@@ -660,8 +660,16 @@
     <string name="voice_settings_test_sound">Play Test Sound</string>
     <string name="voice_settings_output_zero">Output volume is set to 0%%.</string>
     <string name="voice_settings_processing_section">Voice Processing</string>
-    <string name="voice_settings_noise_title">Noise Suppression</string>
-    <string name="voice_settings_noise_desc">Reduces background noise using WebRTC and device suppression.</string>
+    <string name="voice_settings_noise_title">Noise Suppression (AI)</string>
+    <string name="voice_settings_noise_mode_off">Off</string>
+    <string name="voice_settings_noise_mode_rnnoise">Light (RNNoise)</string>
+    <string name="voice_settings_noise_mode_deepfilter">Strong (DeepFilterNet)</string>
+    <string name="voice_settings_noise_desc_off">Disables AI noise suppression. Uses zero extra CPU or RAM.</string>
+    <string name="voice_settings_noise_desc_rnnoise">Uses lightweight RNNoise (same as PC) to cut background noise. Recommended for 3–4 GB RAM phones.</string>
+    <string name="voice_settings_noise_desc_deepfilter">Uses DeepFilterNet3 to strongly suppress ambient, fan, and speech noise even while you talk.</string>
+    <string name="voice_settings_noise_recommended_rnnoise">Recommended for this device: Light (RNNoise) for low-RAM stability.</string>
+    <string name="voice_settings_noise_recommended_deepfilter">Recommended for this device: Strong (DeepFilterNet)</string>
+    <string name="voice_settings_noise_desc">Reduces background noise.</string>
     <string name="voice_settings_echo_title">Echo Cancellation</string>
     <string name="voice_settings_echo_desc">Cancels echo from your speakers feeding back into the mic.</string>
     <string name="voice_settings_agc_title">Auto Gain Control</string>
@@ -696,6 +704,12 @@
     <string name="voice_settings_pip_section">Picture-in-Picture</string>
     <string name="voice_settings_pip_title">Enable Picture-in-Picture</string>
     <string name="voice_settings_pip_desc">Keep active voice calls and screen shares in a floating window when leaving the app.</string>
+    <string name="voice_settings_bg_section">Background Call Stability</string>
+    <string name="voice_settings_bg_title">Battery Optimization</string>
+    <string name="voice_settings_bg_status_exempt">Excluded from battery optimization so calls stay alive with the screen off.</string>
+    <string name="voice_settings_bg_status_restricted">Battery optimization may stop calls when the screen turns off. (On Xiaomi/MIUI, also set Battery Saver to No restrictions and lock the app in Recents.)</string>
+    <string name="voice_settings_bg_btn_exempt">Open Battery Settings</string>
+    <string name="voice_settings_bg_btn_request">Disable Battery Optimization</string>
     <string name="active_voice_pip_btn">PiP</string>
     <string name="active_voice_pip_desc">Enter Picture-in-Picture mode</string>
 
@@ -882,11 +896,27 @@
     <string name="apk_downloading_percent">Downloading update… (%1$d%%)</string>
     <string name="apk_downloading_mb">Downloading update… (%1$s MB)</string>
     <string name="apk_install_complete">Update installed.</string>
-    <string name="apk_install_aborted">Update installation cancelled.</string>
+    <string name="apk_install_aborted">Update installation stopped.</string>
+    <string name="apk_install_aborted_unknown">Installation stopped. Android did not provide a specific reason.</string>
+    <string name="apk_install_permission_declined">The permission request was declined during installation.</string>
+    <string name="apk_install_session_abandoned">The Android installation session ended before the update was installed.</string>
+    <string name="apk_verification_timeout">Android ran out of time while verifying the update file.</string>
+    <string name="apk_verification_failed">Android could not verify the update file.</string>
+    <string name="apk_developer_verification_network">Android could not verify the app developer because the network was unavailable.</string>
+    <string name="apk_developer_verification_blocked">Android blocked installation because it could not verify the app developer.</string>
+    <string name="apk_developer_verification_failed">Android could not complete developer verification.</string>
+    <string name="apk_install_invalid">Android did not recognize the update file as a valid APK.</string>
+    <string name="apk_install_timeout">Installation timed out.</string>
+    <string name="apk_install_system_detail">Message from Android\n%1$s</string>
+    <string name="apk_install_status">Android status code %1$d</string>
+    <string name="apk_install_legacy">Package manager code %1$d</string>
+    <string name="apk_developer_status">Developer verification code %1$d</string>
+    <string name="apk_install_related_package">Related package %1$s</string>
+    <string name="apk_install_return_for_details">Installation stopped. Return to Backspace to see the reason.</string>
     <string name="apk_install_storage">Not enough storage to install the update.</string>
     <string name="apk_install_incompatible">This update is not compatible with this device.</string>
     <string name="apk_install_conflict">Update conflicts with the installed app.</string>
-    <string name="apk_install_blocked">Update installation was blocked by device policy.</string>
+    <string name="apk_install_blocked">The device blocked the update.</string>
     <string name="apk_install_failed">Failed to install update.</string>
 
     <!-- API Errors -->

@@ -660,8 +660,16 @@
     <string name="voice_settings_test_sound">테스트 소리 재생</string>
     <string name="voice_settings_output_zero">출력 음량이 0%%로 설정되어 있어요.</string>
     <string name="voice_settings_processing_section">음성 처리</string>
-    <string name="voice_settings_noise_title">소음 제거</string>
-    <string name="voice_settings_noise_desc">주변 배경 소음과 잡음을 줄여요. (WebRTC · 기기 소음 억제)</string>
+    <string name="voice_settings_noise_title">소음 제거 (AI)</string>
+    <string name="voice_settings_noise_mode_off">끔</string>
+    <string name="voice_settings_noise_mode_rnnoise">가벼움 (RNNoise)</string>
+    <string name="voice_settings_noise_mode_deepfilter">강력함 (DeepFilterNet)</string>
+    <string name="voice_settings_noise_desc_off">AI 소음 제거를 끕니다. 추가 CPU·RAM을 사용하지 않아요.</string>
+    <string name="voice_settings_noise_desc_rnnoise">PC와 동일한 경량 AI(RNNoise)로 배경 잡음을 줄여요. 램이 적은 폰(3~4GB)에 추천해요.</string>
+    <string name="voice_settings_noise_desc_deepfilter">강력한 AI(DeepFilterNet3)로 말할 때 들어오는 주변 소음·생활소음·말소리까지 크게 차단해요.</string>
+    <string name="voice_settings_noise_recommended_rnnoise">이 기기 권장: 가벼움 (RNNoise) — 저램 환경에서 안정적이에요.</string>
+    <string name="voice_settings_noise_recommended_deepfilter">이 기기 권장: 강력함 (DeepFilterNet)</string>
+    <string name="voice_settings_noise_desc">주변 배경 소음과 잡음을 줄여요.</string>
     <string name="voice_settings_echo_title">에코 제거</string>
     <string name="voice_settings_echo_desc">스피커 소리가 마이크로 다시 들어가는 울림을 제거해요.</string>
     <string name="voice_settings_agc_title">마이크 음량 자동 조절</string>
@@ -696,6 +704,12 @@
     <string name="voice_settings_pip_section">화면 속 화면 (PiP)</string>
     <string name="voice_settings_pip_title">화면 속 화면 모드 사용</string>
     <string name="voice_settings_pip_desc">음성 통화나 화면 공유를 보는 중에 앱을 벗어나면 작은 플로팅 창으로 유지해요.</string>
+    <string name="voice_settings_bg_section">백그라운드 통화 유지</string>
+    <string name="voice_settings_bg_title">배터리 최적화 제외</string>
+    <string name="voice_settings_bg_status_exempt">배터리 최적화가 제외되어 있어요. 화면을 꺼도 통화가 안정적으로 유지돼요.</string>
+    <string name="voice_settings_bg_status_restricted">배터리 최적화가 켜져 있어 화면을 끄면 통화가 끊길 수 있어요. (샤오미/MIUI는 앱 정보 → 배터리 절약 \'제한 없음\' 및 최근 앱 자물쇠 고정을 함께 권장해요.)</string>
+    <string name="voice_settings_bg_btn_exempt">배터리 설정 열기</string>
+    <string name="voice_settings_bg_btn_request">배터리 최적화 제외 설정</string>
     <string name="active_voice_pip_btn">PiP</string>
     <string name="active_voice_pip_desc">화면 속 화면 모드로 전환</string>
 
@@ -882,11 +896,27 @@
     <string name="apk_downloading_percent">업데이트 다운로드 중... (%1$d%%)</string>
     <string name="apk_downloading_mb">업데이트 다운로드 중... (%1$s MB)</string>
     <string name="apk_install_complete">업데이트가 완료되었습니다.</string>
-    <string name="apk_install_aborted">업데이트 설치가 취소되었습니다.</string>
+    <string name="apk_install_aborted">업데이트 설치가 중단되었습니다.</string>
+    <string name="apk_install_aborted_unknown">설치가 중단되었지만 Android가 구체적인 사유를 알려 주지 않았습니다.</string>
+    <string name="apk_install_permission_declined">설치 확인 단계에서 권한 요청이 거부되었습니다.</string>
+    <string name="apk_install_session_abandoned">설치를 마치기 전에 Android 설치 세션이 종료되었습니다.</string>
+    <string name="apk_verification_timeout">Android가 제한 시간 안에 업데이트 파일 검증을 마치지 못했습니다.</string>
+    <string name="apk_verification_failed">Android의 업데이트 파일 검증에 실패했습니다.</string>
+    <string name="apk_developer_verification_network">네트워크에 연결할 수 없어 Android가 앱 개발자를 인증하지 못했습니다.</string>
+    <string name="apk_developer_verification_blocked">Android가 앱 개발자를 인증할 수 없어 설치를 차단했습니다.</string>
+    <string name="apk_developer_verification_failed">Android가 앱 개발자 인증을 완료하지 못했습니다.</string>
+    <string name="apk_install_invalid">Android가 업데이트 파일을 유효한 APK로 인식하지 못했습니다.</string>
+    <string name="apk_install_timeout">설치 제한 시간이 초과되었습니다.</string>
+    <string name="apk_install_system_detail">Android가 보낸 메시지\n%1$s</string>
+    <string name="apk_install_status">Android 상태 코드 %1$d</string>
+    <string name="apk_install_legacy">패키지 관리자 코드 %1$d</string>
+    <string name="apk_developer_status">개발자 인증 코드 %1$d</string>
+    <string name="apk_install_related_package">관련 앱 패키지 %1$s</string>
+    <string name="apk_install_return_for_details">업데이트 설치가 중단되었습니다. Backspace로 돌아가 사유를 확인하세요.</string>
     <string name="apk_install_storage">저장 공간이 부족하여 업데이트를 설치할 수 없습니다.</string>
     <string name="apk_install_incompatible">이 기기와 호환되지 않는 업데이트입니다.</string>
     <string name="apk_install_conflict">기존 앱과 충돌하여 업데이트를 설치할 수 없습니다.</string>
-    <string name="apk_install_blocked">기기 정책에 의해 업데이트 설치가 차단되었습니다.</string>
+    <string name="apk_install_blocked">기기에서 업데이트 설치를 차단했습니다.</string>
     <string name="apk_install_failed">업데이트 설치에 실패했습니다.</string>
 
     <!-- API Errors -->
